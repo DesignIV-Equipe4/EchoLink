@@ -11,7 +11,9 @@
  */
 
 /* Total wake-up time from Sleep mode including 5ms TCXO stabilization + 3ms margin */
-#define RADIO_TOTAL_WAKEUP_TIME_MS (SX1268_TCXO_SETUP_TIME_MS + 3U)
+#define RADIO_TOTAL_WAKEUP_TIME_MS 		(SX1268_TCXO_SETUP_TIME_MS + 3U)
+#define RADIO_MAX_RTC_TIMEOUT_STEPS     0xFFFFFEUL
+#define RADIO_MAX_RTC_TIMEOUT_MS        (RADIO_MAX_RTC_TIMEOUT_STEPS >> 6U)
 
 // Power table for PA adaptation
 static const int8_t radio_pwr_lut[] = {
@@ -111,6 +113,14 @@ static int8_t Radio_ClampPower(int8_t power_dbm) {
     return power_dbm;
 }
 
+static uint32_t Radio_MsToRtcClamped(uint32_t ms) {
+    if(ms >= RADIO_MAX_RTC_TIMEOUT_MS) {
+        return RADIO_MAX_RTC_TIMEOUT_STEPS;
+    }
+
+    return RADIO_MS_TO_RTC_STEPS(ms);
+}
+
 // Compute Low Data Rate Optimization flags
 static uint8_t Radio_ComputeLdro(sx1268_lora_sf_t sf, sx1268_lora_bw_t bw) {
 	uint32_t bw_hz = 125000UL;
@@ -159,9 +169,20 @@ static uint8_t Radio_ComputeLdro(sx1268_lora_sf_t sf, sx1268_lora_bw_t bw) {
 
 // Internal helper to configure RX interrupts, convert timeout to RTC steps, and start RX
 static radio_error_t Radio_StartRxInternal(radio_t *dev, uint32_t timeout_ms, bool boosted) {
+	sx1268_error_t sx_err = SX1268_OK;
+	// Restore max size after Tx in explicit header
+	if((dev->sx1268.lora_pkt.header_type == SX1268_LORA_HEADER_EXPLICIT) &&
+	   (dev->sx1268.lora_pkt.payload_len != RADIO_MAX_PAYLOAD_LENGTH)) {
+		dev->sx1268.lora_pkt.payload_len = RADIO_MAX_PAYLOAD_LENGTH;
+		sx_err = SX1268_SetLoraPacketParams(&dev->sx1268, &dev->sx1268.lora_pkt);
+		if(sx_err != SX1268_OK) {
+			return Radio_MapError(sx_err);
+		}
+	}
+
     // Enable RX Done, CRC Error, Header Error, and Timeout interrupts on DIO1
     const uint16_t rx_irq_mask = (uint16_t)(SX1268_IRQ_RX_DONE | SX1268_IRQ_CRC_ERROR | SX1268_IRQ_HEADER_ERROR | SX1268_IRQ_RX_TX_TIMEOUT);
-    sx1268_error_t sx_err = SX1268_SetDio1IrqParams(&dev->sx1268, rx_irq_mask);
+    sx_err = SX1268_SetDio1IrqParams(&dev->sx1268, rx_irq_mask);
     if(sx_err != SX1268_OK) {
 		return Radio_MapError(sx_err);
 	}
@@ -171,10 +192,7 @@ static radio_error_t Radio_StartRxInternal(radio_t *dev, uint32_t timeout_ms, bo
     if(timeout_ms == 0U) {
 		rtc_steps = dev->rx_continuous_cfg ? RADIO_RECEIVE_CONTINUOUS_TIMEOUT : 0x000000UL;
 	} else {
-		rtc_steps = RADIO_MS_TO_RTC_STEPS(timeout_ms);
-		if(rtc_steps > 0xFFFFFEUL) {
-			rtc_steps = 0xFFFFFEUL; // clamp
-		}
+		rtc_steps = Radio_MsToRtcClamped(timeout_ms);
 	}
 
     sx_err = SX1268_SetRx(&dev->sx1268, rtc_steps, boosted);
@@ -187,7 +205,7 @@ static radio_error_t Radio_StartRxInternal(radio_t *dev, uint32_t timeout_ms, bo
 }
 
 // Internal helper to compute adaptation step of tx power needed
-int8_t Radio_ComputeAdaptiveTxPower(radio_t *dev, int8_t current_setpoint_dbm, int8_t rssi_dbm, int8_t snr_db) {
+static int8_t Radio_ComputeAdaptiveTxPower(radio_t *dev, int8_t current_setpoint_dbm, int8_t rssi_dbm, int8_t snr_db) {
     int8_t idx 			= Radio_FindPowerIndex(current_setpoint_dbm);
     int8_t snr_floor 	= Radio_GetLoraSnrFloor(dev->sx1268.lora_mod.spreading_factor);
     int8_t snr_margin 	= (int8_t)(snr_db - snr_floor);
@@ -219,7 +237,7 @@ int8_t Radio_ComputeAdaptiveTxPower(radio_t *dev, int8_t current_setpoint_dbm, i
 }
 
 // Internal helper to compute adaptation step of rx boost needed
-bool Radio_ComputeAdaptiveRxBoost(radio_t *dev, bool current_boosted, int8_t rssi_dbm, int8_t snr_db) {
+static bool Radio_ComputeAdaptiveRxBoost(radio_t *dev, bool current_boosted, int8_t rssi_dbm, int8_t snr_db) {
     int8_t snr_floor  = Radio_GetLoraSnrFloor(dev->sx1268.lora_mod.spreading_factor);
     int8_t snr_margin = (int8_t)(snr_db - snr_floor);
 
@@ -261,7 +279,7 @@ radio_error_t Radio_Init(radio_t *dev, const radio_events_t *events) {
 		return Radio_MapError(sx_err);
 	}
 
-    // Set private LoraWan and set default to 33 dBm SMA output setpoint (+14 dBm internal PA) and mask all IRQs
+    // Set private LoraWan and set default to 24 dBm SMA output setpoint (-2 dBm internal PA) and mask all IRQs
 	sx_err = SX1268_SetPublicNetwork(&dev->sx1268, false);
 	if(sx_err != SX1268_OK) {
 		return Radio_MapError(sx_err);
@@ -284,7 +302,7 @@ radio_state_t Radio_GetStatus(radio_t *dev) {
 
 // Hot-start initialization and restores STM32 context on sys_wkup pin
 radio_error_t Radio_WakeupInit(radio_t *dev, const radio_events_t *events, const radio_lora_config_t *cfg) {
-    if((dev == NULL) && (cfg == NULL)) {
+    if((dev == NULL) || (cfg == NULL)) {
         return RADIO_ERR_NULL_PTR;
     }
 
@@ -297,7 +315,7 @@ radio_error_t Radio_WakeupInit(radio_t *dev, const radio_events_t *events, const
     // Restore software context
     dev->sx1268.op_mode          = SX1268_MODE_STDBY_RC;
 	dev->sx1268.packet_type      = SX1268_PACKET_TYPE_LORA;
-	dev->sx1268.image_calibrated = true;
+	dev->sx1268.calibrated_band  = (cfg->freq_hz >= 460000000UL) ? SX1268_IMG_CAL_470_510 : SX1268_IMG_CAL_430_440;
 	dev->sx1268.rx_continuous    = cfg->rx_continuous;
 	dev->rx_continuous_cfg       = cfg->rx_continuous;
 	dev->rx_boosted              = cfg->rx_boosted;
@@ -325,7 +343,7 @@ radio_error_t Radio_WakeupInit(radio_t *dev, const radio_events_t *events, const
 // Configure LoRa link parameters
 //TODO: add errors
 radio_error_t Radio_ConfigureLora(radio_t *dev, const radio_lora_config_t *cfg) {
-    if((dev == NULL) && (cfg == NULL)) {
+    if((dev == NULL) || (cfg == NULL)) {
         return RADIO_ERR_NULL_PTR;
     }
 
@@ -469,7 +487,7 @@ uint32_t Radio_GetWakeupTime(void) {
 bool Radio_IsChannelFree(radio_t *dev, uint32_t freq_hz, int16_t rssi_thresh_dbm, uint32_t carrier_sense_time_ms) {
     // Enter continuous RX mode
 	Radio_Standby(dev);
-	if(!Radio_SetChannel(dev, freq_hz)) {
+	if(Radio_SetChannel(dev, freq_hz) != RADIO_OK) {
 		return false;
 	}
 
@@ -526,23 +544,29 @@ radio_error_t Radio_Send(radio_t *dev, const uint8_t *buffer, uint8_t size) {
     	return RADIO_ERR_INVALID_PARAM;
     }
 
-    sx1268_error_t sx_err = SX1268_OK;
+    if(dev->state == RADIO_STATE_RX_RUNNING) {
+		radio_error_t err = Radio_Standby(dev);
+		if(err != RADIO_OK) {
+			return err;
+		}
+	}
+
     // Route TX Done and Timeout interrupts to DIO1
     const uint16_t tx_irq_mask = (uint16_t)(SX1268_IRQ_TX_DONE | SX1268_IRQ_RX_TX_TIMEOUT);
-    sx_err = SX1268_SetDio1IrqParams(&dev->sx1268, tx_irq_mask);
-    if(sx_err != SX1268_OK) {
-    	return Radio_MapError(sx_err);
-    }
-
-    // Compute hardware watchdog timeout in RTC steps
-    uint32_t timeout_steps = (dev->tx_timeout_ms > 0U) ? RADIO_MS_TO_RTC_STEPS(dev->tx_timeout_ms) : RADIO_TX_SINGLE_NO_TIMEOUT;
-    sx_err = SX1268_SendPayload(&dev->sx1268, buffer, size, timeout_steps);
-    if(sx_err != SX1268_OK) {
+	sx1268_error_t sx_err = SX1268_SetDio1IrqParams(&dev->sx1268, tx_irq_mask);
+	if(sx_err != SX1268_OK) {
 		return Radio_MapError(sx_err);
 	}
-    dev->state = RADIO_STATE_TX_RUNNING;
 
-    return RADIO_OK;
+    // Compute hardware watchdog timeout in RTC steps
+	uint32_t timeout_steps = (dev->tx_timeout_ms > 0U) ? Radio_MsToRtcClamped(dev->tx_timeout_ms) : RADIO_TX_SINGLE_NO_TIMEOUT;
+	sx_err = SX1268_SendPayload(&dev->sx1268, buffer, size, timeout_steps);
+	if(sx_err != SX1268_OK) {
+		return Radio_MapError(sx_err);
+	}
+	dev->state = RADIO_STATE_TX_RUNNING;
+
+	return RADIO_OK;
 }
 
 // Start packet reception with standard power-saving LNA gain (manually)
@@ -550,6 +574,7 @@ radio_error_t Radio_Receive(radio_t *dev, uint32_t timeout_ms, bool boosted) {
     if(dev == NULL) {
         return RADIO_ERR_NULL_PTR;
     }
+    dev->cad_pending_after_rx = false;
 
     return Radio_StartRxInternal(dev, timeout_ms, boosted);
 }
@@ -580,6 +605,7 @@ radio_error_t Radio_ReceiveAdaptive(radio_t *dev, uint32_t timeout_ms, int8_t la
     if(dev == NULL) {
         return RADIO_ERR_NULL_PTR;
     }
+    dev->cad_pending_after_rx = false;
 
     bool target_boost = Radio_ComputeAdaptiveRxBoost(dev, dev->rx_boosted, last_rssi_dbm, last_snr_db);
     radio_error_t err = Radio_StartRxInternal(dev, timeout_ms, target_boost);
@@ -602,7 +628,7 @@ radio_error_t Radio_StartCad(radio_t *dev, sx1268_cad_exit_mode_t exit_mode, uin
 	}
 
     // Configure optimal CAD parameters and timeout
-    uint32_t cad_timeout_steps = RADIO_MS_TO_RTC_STEPS(rx_timeout_ms);
+    uint32_t cad_timeout_steps = Radio_MsToRtcClamped(rx_timeout_ms);
     sx_err = SX1268_ConfigureOptimalCad(&dev->sx1268, exit_mode, cad_timeout_steps);
     if(sx_err != SX1268_OK) {
 		return Radio_MapError(sx_err);
@@ -627,8 +653,8 @@ radio_error_t Radio_SetRxDutyCycle(radio_t *dev, uint32_t rx_time_ms, uint32_t s
     	return Radio_MapError(sx_err);
     }
 
-    uint32_t rx_steps    = RADIO_MS_TO_RTC_STEPS(rx_time_ms);
-    uint32_t sleep_steps = RADIO_MS_TO_RTC_STEPS(sleep_time_ms);
+    uint32_t rx_steps    = Radio_MsToRtcClamped(rx_time_ms);
+    uint32_t sleep_steps = Radio_MsToRtcClamped(sleep_time_ms);
 
     sx_err = SX1268_SetRxDutyCycle(&dev->sx1268, rx_steps, sleep_steps);
 	if(sx_err != SX1268_OK) {
@@ -645,12 +671,23 @@ radio_error_t Radio_SetTxContinuousWave(radio_t *dev, uint32_t freq_hz, int8_t p
 	if(!SX1268_CheckRfFrequency(freq_hz)) {
 		return RADIO_ERR_INVALID_FREQ;
 	}
-	sx1268_error_t sx_err = SX1268_SetRfFrequency(&dev->sx1268, freq_hz);
-    if(sx_err != SX1268_OK) {
-		return Radio_MapError(sx_err);
+
+	radio_error_t err = Radio_Standby(dev);
+	if(err != RADIO_OK) {
+		return err;
 	}
 
-    sx_err = SX1268_SetTxContinuousWave(&dev->sx1268);
+	err = Radio_SetChannel(dev, freq_hz);
+	if(err != RADIO_OK) {
+		return err;
+	}
+
+	err = Radio_SetTxPower(dev, power_dbm);
+	if(err != RADIO_OK) {
+		return err;
+	}
+
+	sx1268_error_t sx_err = SX1268_SetTxContinuousWave(&dev->sx1268);
 	if(sx_err != SX1268_OK) {
 		return Radio_MapError(sx_err);
 	}
@@ -662,23 +699,25 @@ radio_error_t Radio_SetTxContinuousWave(radio_t *dev, uint32_t freq_hz, int8_t p
 // Put radio into low-power Sleep mode with configuration retention (warm start)
 radio_error_t Radio_Sleep(radio_t *dev) {
 	sx1268_error_t sx_err = SX1268_SetSleep(&dev->sx1268, true);
-    if(sx_err != SX1268_OK) {
+	if(sx_err != SX1268_OK) {
 		return Radio_MapError(sx_err);
 	}
-    dev->state = RADIO_STATE_IDLE;
+	dev->cad_pending_after_rx = false;
+	dev->state = RADIO_STATE_IDLE;
 
-    return RADIO_OK;
+	return RADIO_OK;
 }
 
 // Put radio into Standby RC mode
 radio_error_t Radio_Standby(radio_t *dev) {
 	sx1268_error_t sx_err = SX1268_SetStandby(&dev->sx1268, SX1268_STDBY_RC);
-    if(sx_err != SX1268_OK) {
-    	return Radio_MapError(sx_err);
-    }
-    dev->state = RADIO_STATE_IDLE;
+	if(sx_err != SX1268_OK) {
+		return Radio_MapError(sx_err);
+	}
+	dev->cad_pending_after_rx = false;
+	dev->state = RADIO_STATE_IDLE;
 
-    return RADIO_OK;
+	return RADIO_OK;
 }
 
 // Read instantaneous RSSI
@@ -700,10 +739,10 @@ radio_error_t Radio_IrqProcess(radio_t *dev) {
 
     // Fetch and clear hardware IRQ status
     uint16_t irq_regs = SX1268_IRQ_NONE;
-    sx1268_error_t sx_err = SX1268_GetIrq(&dev->sx1268);
+    sx1268_error_t sx_err = SX1268_GetIrq(&dev->sx1268, &irq_regs);
     if(sx_err != SX1268_OK) {
-		return Radio_MapError(sx_err);
-	}
+        return Radio_MapError(sx_err);
+    }
 	if(irq_regs == SX1268_IRQ_NONE) {
 		return RADIO_OK;
 	}
@@ -725,7 +764,13 @@ radio_error_t Radio_IrqProcess(radio_t *dev) {
 			return Radio_MapError(sx_err);
 		}
 
-		dev->state = (detected && dev->cad_pending_after_rx) ? RADIO_STATE_RX_RUNNING : RADIO_STATE_IDLE;
+		if(detected && dev->cad_pending_after_rx) {
+			dev->state = RADIO_STATE_RX_RUNNING;
+		} else {
+			dev->cad_pending_after_rx = false;
+			dev->state = RADIO_STATE_IDLE;
+		}
+
 		if(dev->events.cad_done != NULL) {
 			dev->events.cad_done(detected);
 		}
@@ -733,6 +778,7 @@ radio_error_t Radio_IrqProcess(radio_t *dev) {
 
     // Handle RX CRC/Header Errors vs Valid RX Done
 	if((irq_regs & (SX1268_IRQ_CRC_ERROR | SX1268_IRQ_HEADER_ERROR)) != 0U) {
+		dev->cad_pending_after_rx = false;
 		if(!dev->sx1268.rx_continuous) {
 			dev->state = RADIO_STATE_IDLE;
 		}
@@ -744,6 +790,7 @@ radio_error_t Radio_IrqProcess(radio_t *dev) {
 		uint8_t size = 0U;
 		sx1268_lora_pkt_status_t pkt_status = { 0 };
 
+		dev->cad_pending_after_rx = false;
 		if(!dev->sx1268.rx_continuous) {
 			dev->state = RADIO_STATE_IDLE;
 		}
@@ -779,6 +826,7 @@ radio_error_t Radio_IrqProcess(radio_t *dev) {
 				if(sx_err != SX1268_OK) {
 					return Radio_MapError(sx_err);
 				}
+
 				sx_err = SX1268_SetStandby(&dev->sx1268, SX1268_STDBY_RC);
 				if(sx_err != SX1268_OK) {
 					return Radio_MapError(sx_err);

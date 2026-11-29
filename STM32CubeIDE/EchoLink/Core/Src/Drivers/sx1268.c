@@ -291,7 +291,7 @@ static sx1268_error_t SX1268_WriteRegVerify(sx1268_t *dev, uint16_t addr, const 
     return SX1268_OK;
 }
 
-/* Modulation quality 500kHz bw */
+// Modulation quality 500kHz bw
 static sx1268_error_t SX1268_ApplyTxModulationWorkaround(sx1268_t *dev) {
     uint8_t reg_val = 0U;
     sx1268_error_t err = SX1268_SpiReadReg(dev, SX1268_REG_TX_MODULATION, &reg_val, 1U);
@@ -308,7 +308,7 @@ static sx1268_error_t SX1268_ApplyTxModulationWorkaround(sx1268_t *dev) {
     return SX1268_WriteRegVerify(dev, SX1268_REG_TX_MODULATION, &reg_val, 1U);
 }
 
-/* PA protection */
+// PA protection
 static sx1268_error_t SX1268_ApplyPaClampWorkaround(sx1268_t *dev) {
 	uint8_t clamp_cfg = 0U;
 	sx1268_error_t err = SX1268_SpiReadReg(dev, SX1268_REG_TX_CLAMP_CFG, &clamp_cfg, 1U);
@@ -321,13 +321,11 @@ static sx1268_error_t SX1268_ApplyPaClampWorkaround(sx1268_t *dev) {
 }
 
 // Stopping RTC counter after RX
-/* TODO: verify execution, if fail:
- * replace 0x00 by &zero = 0x00
- */
 static sx1268_error_t SX1268_ApplyRtcTimeoutWorkaround(sx1268_t *dev) {
 	sx1268_error_t err = SX1268_OK;
     // Write 0x00 to RTC Control to stop the RTC counter
-	err = SX1268_WriteRegVerify(dev, SX1268_REG_RTC_CTRL, 0x00U, 1U);
+	const uint8_t zero = 0x00U;
+	err = SX1268_WriteRegVerify(dev, SX1268_REG_RTC_CTRL, &zero, 1U);
 	if(err != SX1268_OK) {
 		return err;
 	}
@@ -392,8 +390,8 @@ sx1268_error_t SX1268_Init(sx1268_t *dev) {
 		return SX1268_ERR_NULL_PTR;
 	}
 
-    dev->image_calibrated = false; // Force image calibration on the first frequency setup
-    dev->rx_continuous    = false; // Default to single RX mode
+	dev->calibrated_band 	= SX1268_IMG_CAL_NONE; 	// Force image calibration on the first frequency setup
+    dev->rx_continuous		= false; 				// Default to single RX mode
 
     sx1268_error_t err = SX1268_OK;
     // Hardware reset
@@ -438,12 +436,6 @@ sx1268_error_t SX1268_Init(sx1268_t *dev) {
 	}
 
     // Clear XOSC_START_ERR and calibrate
-    uint8_t clr_err_buf[2] = { 0x00U, 0x00U };
-    err = SX1268_SpiWriteCmd(dev, SX1268_CMD_CLR_DEVICE_ERRORS, clr_err_buf, 2U);
-    if(err != SX1268_OK) {
-		return err;
-	}
-
     err = SX1268_ClearDeviceErrors(dev);
 	if(err != SX1268_OK) {
 		return err;
@@ -568,7 +560,7 @@ sx1268_error_t SX1268_SetSleep(sx1268_t *dev, bool warm_start) {
 	}
     dev->op_mode = SX1268_MODE_SLEEP;
 
-    HAL_Delay(1U); // // Wait > 500 us for context saving
+    HAL_Delay(2U); // // Wait > 500 us for context saving
 
     return SX1268_OK;
 }
@@ -722,25 +714,28 @@ sx1268_error_t SX1268_CalibrateImage(sx1268_t *dev, uint32_t freq_hz) {
 }
 
 sx1268_error_t SX1268_SetRfFrequency(sx1268_t *dev, uint32_t freq_hz) {
-    if(!SX1268_CheckRfFrequency(freq_hz)) return SX1268_ERR_INVALID_PARAM;
+    if(!SX1268_CheckRfFrequency(freq_hz)) {
+    	return SX1268_ERR_INVALID_PARAM;
+    }
 
     // Run image calibration
-    if(!dev->image_calibrated) {
-    	sx1268_error_t err = SX1268_CalibrateImage(dev, freq_hz);
-    	if(err != SX1268_OK) {
+    sx1268_img_cal_band_t target_band = (freq_hz >= 460000000UL) ? SX1268_IMG_CAL_470_510 : SX1268_IMG_CAL_430_440;
+    if(dev->calibrated_band != target_band) {
+		sx1268_error_t err = SX1268_CalibrateImage(dev, freq_hz);
+		if(err != SX1268_OK) {
 			return err;
 		}
-        dev->image_calibrated = true;
-    }
+		dev->calibrated_band = target_band;
+	}
 
     // Compute PLL step value using 64-bit integer and cast to 32bits
     uint32_t rf_freq_reg = (uint32_t)(((uint64_t)freq_hz << 25U) / SX1268_XTAL_FREQ_HZ);
-    uint8_t buf[4] = {
-        (uint8_t)((rf_freq_reg >> 24U) & 0xFFU),
-        (uint8_t)((rf_freq_reg >> 16U) & 0xFFU),
-        (uint8_t)((rf_freq_reg >> 8U)  & 0xFFU),
-        (uint8_t)(rf_freq_reg & 0xFFU)
-    };
+	uint8_t buf[4] = {
+		(uint8_t)((rf_freq_reg >> 24U) & 0xFFU),
+		(uint8_t)((rf_freq_reg >> 16U) & 0xFFU),
+		(uint8_t)((rf_freq_reg >> 8U)  & 0xFFU),
+		(uint8_t)(rf_freq_reg & 0xFFU)
+	};
 
     return SX1268_SpiWriteCmd(dev, SX1268_CMD_SET_RF_FREQUENCY, buf, 4U);
 }
@@ -883,40 +878,50 @@ sx1268_error_t SX1268_SetDio1IrqParams(sx1268_t *dev, uint16_t irq_mask) {
 }
 
 // Read active irq flags, clear them in hardware, and update RF switch/operating mode
-uint16_t SX1268_GetIrq(sx1268_t *dev) {
+sx1268_error_t SX1268_GetIrq(sx1268_t *dev, uint16_t *irq_status) {
+	if(irq_status == NULL) {
+		return SX1268_ERR_NULL_PTR;
+	}
+
+	*irq_status = SX1268_IRQ_NONE;
+
 	sx1268_error_t err = SX1268_OK;
     uint8_t irq_buf[2] = { 0U, 0U };
     err = SX1268_SpiReadCmd(dev, SX1268_CMD_GET_IRQ_STATUS, irq_buf, 2U); // Read 16-bit irq status
     if(err != SX1268_OK) {
-		return (uint16_t)(((uint16_t)irq_buf[0] << 8U) | irq_buf[1]);
+		return err;
 	}
 
-    uint16_t irq_status = (uint16_t)(((uint16_t)irq_buf[0] << 8U) | irq_buf[1]);
-    // Clear all triggered irq flags
-    if(irq_status != 0U) {
-    	err = SX1268_SpiWriteCmd(dev, SX1268_CMD_CLR_IRQ_STATUS, irq_buf, 2U);
-    	if(err != SX1268_OK) {
-    		return (uint16_t)(((uint16_t)irq_buf[0] << 8U) | irq_buf[1]);
-		}
-    }
-    if((irq_status & SX1268_IRQ_TX_DONE) != 0U) {
-        dev->op_mode = SX1268_MODE_STDBY_RC;
-    }
-    // After single RX finishes or times out, turn off external LNA (RXEN = 0) and apply RTC fix
-    if((irq_status & (SX1268_IRQ_RX_DONE | SX1268_IRQ_RX_TX_TIMEOUT | SX1268_IRQ_HEADER_ERROR)) != 0U) {
-        if(dev->op_mode == SX1268_MODE_RX && !dev->rx_continuous) {
-        	SX1268_SetRxEnPin(dev, false);           // Turn off external LNA to save power in standby
-            dev->op_mode = SX1268_MODE_STDBY_RC;
-            err = SX1268_ApplyRtcTimeoutWorkaround(dev);  // Stop RTC timer
-            if(err != SX1268_OK) {
-            	return (uint16_t)(((uint16_t)irq_buf[0] << 8U) | irq_buf[1]);
-			}
-        } else if(dev->op_mode == SX1268_MODE_TX) {
-            dev->op_mode = SX1268_MODE_STDBY_RC;
-        }
-    }
+    uint16_t flags = (uint16_t)(((uint16_t)irq_buf[0] << 8U) | irq_buf[1]);
+	*irq_status = flags;
 
-    return irq_status;
+	// Clear all triggered irq flags
+	if(flags != 0U) {
+		err = SX1268_SpiWriteCmd(dev, SX1268_CMD_CLR_IRQ_STATUS, irq_buf, 2U);
+		if(err != SX1268_OK) {
+			return err;
+		}
+	}
+
+	if((flags & SX1268_IRQ_TX_DONE) != 0U) {
+		dev->op_mode = SX1268_MODE_STDBY_RC;
+	}
+
+	// After single RX / RX_DC finishes or times out, turn off external LNA (RXEN = 0) and apply RTC fix
+	if((flags & (SX1268_IRQ_RX_DONE | SX1268_IRQ_RX_TX_TIMEOUT | SX1268_IRQ_HEADER_ERROR)) != 0U) {
+		if(((dev->op_mode == SX1268_MODE_RX) && !dev->rx_continuous) || (dev->op_mode == SX1268_MODE_RX_DC)) {
+			SX1268_SetRxEnPin(dev, false);
+			dev->op_mode = SX1268_MODE_STDBY_RC;
+			err = SX1268_ApplyRtcTimeoutWorkaround(dev);
+			if(err != SX1268_OK) {
+				return err;
+			}
+		} else if(dev->op_mode == SX1268_MODE_TX) {
+			dev->op_mode = SX1268_MODE_STDBY_RC;
+		}
+	}
+
+	return SX1268_OK;
 }
 
 // Load payload into FIFO at offset 0x00 and start transmission
@@ -948,9 +953,6 @@ sx1268_error_t SX1268_GetPayload(sx1268_t *dev, uint8_t *buffer, uint8_t *size, 
     uint8_t rx_len = status[0];     // Number of received bytes
     uint8_t rx_offset = status[1];  // FIFO offset where the received packet starts
 
-    // Protection buffer overflow
-	if(rx_len > max_size) return SX1268_ERR_BUFFER_OVERFLOW;
-
     // Lora implicit header mode (bit 7 of 0x0704 == 1), read payload size from register 0x0702
 	uint8_t rx_buf = 0U;
 	err = SX1268_SpiReadReg(dev, SX1268_REG_LR_PACKET_PARAMS, &rx_buf, 1U);
@@ -979,9 +981,9 @@ sx1268_error_t SX1268_GetLoraPacketStatus(sx1268_t *dev, sx1268_lora_pkt_status_
 		return err;
 	}
 
-    pkt_status->rssi_pkt_dbm        = (int8_t)(-(int16_t)status[0] >> 1);   // Average packet RSSI = -RssiPkt / 2 (dBm)
-    pkt_status->snr_pkt_db          = (int8_t)(((int8_t)status[1]) >> 2);   // Packet SNR = SnrPkt / 4 (dB, 2's complement)
-    pkt_status->signal_rssi_pkt_dbm = (int8_t)(-(int16_t)status[2] >> 1);   // Despread Lora signal RSSI = -SignalRssiPkt / 2 (dBm)
+    pkt_status->rssi_pkt_dbm        = (int8_t)(-(int16_t)status[0] / 2);   // Average packet RSSI = -RssiPkt / 2 (dBm)
+    pkt_status->snr_pkt_db          = (int8_t)(((int8_t)status[1]) / 4);   // Packet SNR = SnrPkt / 4 (dB, 2's complement)
+    pkt_status->signal_rssi_pkt_dbm = (int8_t)(-(int16_t)status[2] / 2);   // Despread Lora signal RSSI = -SignalRssiPkt / 2 (dBm)
 
     return SX1268_OK;
 }
@@ -993,7 +995,7 @@ int8_t SX1268_GetRssiInstant(sx1268_t *dev) {
     	return INT8_MIN;
     }
 
-    return (int8_t)(-(int16_t)raw_rssi >> 1);
+    return (int8_t)(-(int16_t)raw_rssi / 2);
 }
 
 // Read 32-bit random number from hardware RNG registers

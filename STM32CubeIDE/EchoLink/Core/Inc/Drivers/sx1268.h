@@ -8,7 +8,6 @@
 
 /* Constants SX1268 */
 #define SX1268_XTAL_FREQ_HZ                 32000000UL
-#define SX1268_FREQ_STEP_HZ                 0.95367431640625 /* 32e6 / 2^25 */
 
 /* Frequency limits E22-400M33S [410 ; 493] MHz */
 #define SX1268_E22_FREQ_MIN_HZ              410000000UL
@@ -292,6 +291,13 @@ typedef enum {
     SX1268_IRQ_ALL                          = 0xFFFFU
 } sx1268_irq_mask_t;
 
+typedef enum {
+    SX1268_IMG_CAL_NONE = 0,
+    SX1268_IMG_CAL_430_440,
+    SX1268_IMG_CAL_470_510,
+	SX1268_IMG_CAL_MAX
+} sx1268_img_cal_band_t;
+
 /* Driver configuration & context structures */
 typedef struct {
     sx1268_lora_sf_t        spreading_factor;
@@ -355,7 +361,7 @@ typedef struct {
 	sx1268_packet_type_t        packet_type;
 	sx1268_lora_mod_params_t    lora_mod;
 	sx1268_lora_pkt_params_t    lora_pkt;
-	bool                        image_calibrated;
+	sx1268_img_cal_band_t       calibrated_band;
 	bool                        rx_continuous;
 } sx1268_t;
 
@@ -389,7 +395,7 @@ sx1268_error_t SX1268_SetLoraSymbTimeout(sx1268_t *dev, uint8_t symb_num);
 sx1268_error_t SX1268_SetPublicNetwork(sx1268_t *dev, bool is_public);
 
 sx1268_error_t SX1268_SetDio1IrqParams(sx1268_t *dev, uint16_t irq_mask);
-uint16_t SX1268_GetIrq(sx1268_t *dev);
+sx1268_error_t SX1268_GetIrq(sx1268_t *dev, uint16_t *irq_status);
 
 sx1268_error_t SX1268_SendPayload(sx1268_t *dev, const uint8_t *payload, uint8_t size, uint32_t timeout_rtc_steps);
 sx1268_error_t SX1268_GetPayload(sx1268_t *dev, uint8_t *buffer, uint8_t *size, uint8_t max_size);
