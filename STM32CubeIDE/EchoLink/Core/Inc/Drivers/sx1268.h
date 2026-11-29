@@ -29,7 +29,7 @@
 /* Stabilization time 32MHz TCXO & NRST (ms) */
 #define SX1268_NRST_HOLD_LOW_MS             2U
 #define SX1268_NRST_RC_RISE_DELAY_MS        5U
-#define SX1268_TCXO_SETUP_TIME_MS           5U
+#define SX1268_TCXO_SETUP_TIME_MS           10U
 #define SX1268_MAX_FIFO_SIZE                256U
 
 /* Timeouts HAL */
