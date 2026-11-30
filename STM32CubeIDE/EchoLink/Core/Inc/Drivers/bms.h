@@ -138,7 +138,7 @@ bms_error_t BMS_GetCellBalance(bms_t *bms);
 bms_error_t BMS_GetFailureStatus(bms_t *bms);
 
 bms_error_t BMS_UpdateAll(bms_t *bms);
-bool BMS_IsCellBalancing(const bms_t *bms, uint8_t cell_index_1_to_48);
+bool BMS_IsCellBalancing(const bms_t *bms, uint8_t cell_index);
 
 
 #endif /* INC_DRIVERS_BMS_H_ */

@@ -40,12 +40,13 @@
 
 typedef enum {
     ECHOLINK_CMD_NONE                 = 0x00U,
-    ECHOLINK_CMD_ENGINE_START_REQUEST = 0x01U,
-    ECHOLINK_CMD_ENGINE_STOP_REQUEST  = 0x02U,
-    ECHOLINK_CMD_MESH_PING            = 0x03U,
-    ECHOLINK_CMD_TELEMETRY_REQUEST    = 0x04U,
-    ECHOLINK_CMD_IO_SET_REQUEST       = 0x05U,
-    ECHOLINK_CMD_IO_GET_REQUEST       = 0x06U
+    ECHOLINK_CMD_HEARTBEAT            = 0x01U,
+    ECHOLINK_CMD_ENGINE_START_REQUEST = 0x02U,
+    ECHOLINK_CMD_ENGINE_STOP_REQUEST  = 0x03U,
+    ECHOLINK_CMD_MESH_PING            = 0x04U,
+    ECHOLINK_CMD_TELEMETRY_REQUEST    = 0x05U,
+    ECHOLINK_CMD_IO_SET_REQUEST       = 0x06U,
+    ECHOLINK_CMD_IO_GET_REQUEST       = 0x07U
 } echolink_cmd_t;
 
 typedef enum {
@@ -75,7 +76,7 @@ typedef struct __attribute__((packed)) {
     union {
         uint16_t rpm_threshold;
         struct __attribute__((packed)) {
-            uint8_t io_mask;    /* Bits 0..3 : IO1..IO4 à modifier */
+            uint8_t io_mask;    /* Bits 0..3 : IO1..IO4 */
             uint8_t io_values;  /* Bits 0..3 : 0=OFF, 1=ON */
         } io;
     } param;
@@ -91,8 +92,8 @@ typedef struct __attribute__((packed)) {
     union {
         uint16_t reported_rpm;
         struct __attribute__((packed)) {
-            uint8_t actual_io_state;  /* Bits 0..3 : état réel IO1..IO4 */
-            uint8_t applied_io_mask;  /* Bits 0..3 : IO modifiés */
+            uint8_t actual_io_state;  /* Bits 0..3 : real state of IO1..IO4 */
+            uint8_t applied_io_mask;  /* Bits 0..3 : modified IO */
         } io;
     } value;
     uint8_t  attempt_count;
@@ -128,8 +129,8 @@ typedef struct __attribute__((packed)) {
 
 /* RPDO3 (0x400 + NodeID): PC B -> STM32 B (Confirmation IO1..IO4) */
 typedef struct __attribute__((packed)) {
-    uint8_t  actual_io_state;   /* Bits 0..3 : état réel IO1..IO4 */
-    uint8_t  applied_io_mask;   /* Bits 0..3 : masque appliqué */
+    uint8_t  actual_io_state;   /* Bits 0..3 : real state of IO1..IO4 */
+    uint8_t  applied_io_mask;   /* Bits 0..3 : modified IO */
     uint8_t  status_code;       /* ECHOLINK_RES_IO_UPDATED / ECHOLINK_RES_IO_FAILED */
     uint8_t  reply_mesh_id;     /* 0..255 */
     uint8_t  seq_num;

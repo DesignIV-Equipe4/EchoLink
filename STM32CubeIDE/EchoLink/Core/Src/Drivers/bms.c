@@ -77,7 +77,7 @@ static bms_error_t BMS_ValidateFrame(const uint8_t *rx, bms_cmd_t expected_cmd) 
 
 static bms_error_t BMS_SendCommand(bms_t *bms, bms_cmd_t cmd) {
 	if((bms == NULL) || (bms->huart == NULL)) {
-		return BMS_ERR_INVALID_PARAM;
+		return BMS_ERR_NULL_PTR;
 	}
 	if((cmd >= BMS_CMD_MAX) || (cmd < BMS_CMD_SOC_VOLT_CURR)) {
 		return BMS_ERR_INVALID_PARAM;
@@ -353,23 +353,24 @@ bms_error_t BMS_GetFailureStatus(bms_t *bms) {
 
 // TODO: add errors listing instead of simply return BMS_OK
 bms_error_t BMS_UpdateAll(bms_t *bms) {
-    if(BMS_GetGenericStatus(bms) != BMS_OK)		return BMS_OK;
-    if(BMS_GetSocVoltageCurrent(bms) != BMS_OK) return BMS_OK;
-    if(BMS_GetMinMaxVoltage(bms) != BMS_OK)     return BMS_OK;
-    if(BMS_GetMinMaxTemp(bms) != BMS_OK)        return BMS_OK;
-    if(BMS_GetMosStatus(bms) != BMS_OK)         return BMS_OK;
-    if(BMS_GetCellVoltages(bms) != BMS_OK)      return BMS_OK;
-    if(BMS_GetCellTemps(bms) != BMS_OK)         return BMS_OK;
-    if(BMS_GetCellBalance(bms) != BMS_OK)       return BMS_OK;
-    if(BMS_GetFailureStatus(bms) != BMS_OK)     return BMS_OK;
+	bms_error_t err = BMS_OK;
+    err = BMS_GetGenericStatus(bms);
+    err = BMS_GetSocVoltageCurrent(bms);
+    err = BMS_GetMinMaxVoltage(bms);
+    err = BMS_GetMinMaxTemp(bms);
+    err = BMS_GetMosStatus(bms);
+    err = BMS_GetCellVoltages(bms);
+    err = BMS_GetCellTemps(bms);
+    err = BMS_GetCellBalance(bms);
+    err = BMS_GetFailureStatus(bms);
 
-    return BMS_OK;
+    return err;
 }
 
-bool BMS_IsCellBalancing(const bms_t *bms, uint8_t cell_index_1_to_48) {
-    if(cell_index_1_to_48 < 1U || cell_index_1_to_48 > BMS_MAX_CELLS_COUNT) {
+bool BMS_IsCellBalancing(const bms_t *bms, uint8_t cell_index) {
+    if(cell_index < 1U || cell_index > BMS_MAX_CELLS_COUNT) {
         return false;
     }
 
-    return ((bms->data.cell_balance_mask >> (cell_index_1_to_48 - 1U)) & 1ULL) != 0ULL;
+    return ((bms->data.cell_balance_mask >> (cell_index - 1U)) & 1ULL) != 0ULL;
 }
