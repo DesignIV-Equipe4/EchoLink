@@ -1,0 +1,65 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+// sizes: header = source + dest + id + ttl, kind, report, crc32
+#define PACKET_HEADER_SIZE 13
+#define PACKET_REPORT_SIZE 7
+#define PACKET_CRC_SIZE 4
+#define PACKET_MAX_SIZE                                                        \
+  (PACKET_HEADER_SIZE + 1 + PACKET_REPORT_SIZE + PACKET_CRC_SIZE)
+
+typedef struct {
+  uint32_t source;
+  uint32_t dest;
+  uint32_t id;
+  uint8_t ttl;
+} PacketHeader;
+
+typedef enum {
+  PAYLOAD_START = 0,
+  PAYLOAD_STOP = 1,
+  PAYLOAD_REPORT = 2,
+} __attribute__((packed)) PayloadKind;
+
+typedef enum {
+  MACHINE_STOPPED = 0,
+  MACHINE_STARTING,
+  MACHINE_RUNNING,
+  MACHINE_START_FAILED,
+  MACHINE_STOPPING,
+  MACHINE_STOP_FAILED,
+  MACHINE_STATE_COUNT,
+} MachineState;
+
+typedef struct {
+  uint32_t ack_id; // request id when response, unsolicited = 0
+  uint8_t state;   // MachineState
+  uint16_t rpm;    // RPM_UNKNOWN when no recent reading
+} ReportPayload;
+
+// no recent reading
+#define RPM_UNKNOWN 0xFFFF
+
+typedef union {
+  ReportPayload report;
+} PayloadValue;
+
+typedef struct {
+  PayloadKind kind;
+  PayloadValue value;
+} PacketPayload;
+
+// NOTE: packet authentication out of scope
+typedef struct {
+  PacketHeader header;
+  PacketPayload payload;
+  // uint32_t signature;
+} Packet;
+
+// returns encoded length, 0 on error (capacity < PACKET_MAX_SIZE or bad kind)
+size_t packet_encode(const Packet *packet, uint8_t *buffer, size_t capacity);
+
+// returns 1 if buffer is exactly one valid packet, 0 otherwise
+int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet);

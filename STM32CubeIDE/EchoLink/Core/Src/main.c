@@ -26,6 +26,7 @@
 #include "Drivers/isow1044.h"
 #include "Drivers/radio.h"
 #include "Drivers/bms.h"
+#include "lora_app.h"
 #include <string.h>
 #include <stdio.h>
 /* USER CODE END Includes */
@@ -133,11 +134,7 @@ static void MX_RNG_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
-static void OnTxDone(void);
-static void OnTxTimeout(void);
-static void OnRxDone(const uint8_t *payload, uint8_t size, int8_t rssi_dbm, int8_t snr_db);
-static void OnRxTimeout(void);
-static void OnRxError(void);
+
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -147,31 +144,6 @@ int _write(int file, char *ptr, int len) {
     ITM_SendChar(*ptr++);
   }
   return len;
-}
-
-static void OnTxDone(void) {
-    Radio_Receive(&radio_dev, 0, true);
-}
-
-static void OnTxTimeout(void) {
-    Radio_Receive(&radio_dev, 0, true);
-}
-
-static void OnRxDone(const uint8_t *payload, uint8_t size, int8_t rssi_dbm, int8_t snr_db) {
-    Radio_Receive(&radio_dev, 0, true);
-
-    /*
-    char reply[] = "Pong LoRa";
-    Radio_Send(&radio_dev, (uint8_t *)reply, (uint8_t)strlen(reply));
-    */
-}
-
-static void OnRxTimeout(void) {
-    Radio_Receive(&radio_dev, 0, true);
-}
-
-static void OnRxError(void) {
-    Radio_Receive(&radio_dev, 0, true);
 }
 /* USER CODE END 0 */
 
@@ -212,19 +184,7 @@ int main(void)
   MX_CRC_Init();
   MX_RNG_Init();
   /* USER CODE BEGIN 2 */
-  radio_events_t radio_events_dev = {
-	  .tx_done     = OnTxDone,
-	  .tx_timeout  = OnTxTimeout,
-	  .rx_done     = OnRxDone,
-	  .rx_timeout  = OnRxTimeout,
-	  .rx_error    = OnRxError,
-	  .cad_done    = NULL
-  };
-
-  Radio_Init(&radio_dev, &radio_events_dev);
-  Radio_ConfigureLora(&radio_dev, &radio_cfg_dev);
-  Radio_Receive(&radio_dev, 0, true);
-
+  // radio init and RX are done by loraTask (lora_app.c)
   ISOW1044_Init(&isow1044_dev);
   BMS_Init(&bms_dev);
 
@@ -257,6 +217,7 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
+  LoraApp_Start();
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -675,8 +636,7 @@ void StartDefaultTask(void *argument)
 	  osDelay(2000);
 	  */
 
-	  Radio_IrqProcess(&radio_dev);
-	  osDelay(10);
+	  osDelay(1); // radio is polled by loraTask
   }
   /* USER CODE END 5 */
 }
