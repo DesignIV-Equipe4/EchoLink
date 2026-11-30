@@ -25,7 +25,9 @@
 #include "Systems/power_management.h"
 #include "Drivers/isow1044.h"
 #include "Drivers/radio.h"
-
+#include "Drivers/bms.h"
+#include <string.h>
+#include <stdio.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -67,7 +69,7 @@ const osThreadAttr_t defaultTask_attributes = {
 /* USER CODE BEGIN PV */
 
 const radio_lora_config_t radio_cfg_dev = {
-    .freq_hz        = 466400000UL,					// 433.92MHz
+    .freq_hz        = 433000000UL,					// 433.92MHz
     .tx_power_dbm   = SX1268_TX_PWR_24DBM_SETPOINT, // 24dBm -> dynamically adjusted
     .sf             = SX1268_LORA_SF7,             	// SF7
     .bw             = SX1268_LORA_BW_125,          	// 125kHz
@@ -81,10 +83,10 @@ const radio_lora_config_t radio_cfg_dev = {
     .public_network = false,                       	// Private SyncWord
     .rx_continuous  = true,                        	// Always listen
     .rx_boosted     = true,                        	// LNA boosted -> dynamically adjusted
-    .tx_timeout_ms  = 1500U                        	// Watchdog hardware Tx
+    .tx_timeout_ms  = 3000U                        	// Watchdog hardware Tx
 };
 
-static radio_t radio_dev = {
+radio_t radio_dev = {
 		.sx1268 = {
 				.hspi = &hspi1,
 				.nss_port  = LORA_SPI1_NSS_GPIO_Port,
@@ -99,7 +101,6 @@ static radio_t radio_dev = {
 				.dio1_pin  = LORA_INT_Pin
 		}
 };
-radio_events_t radio_events_dev;
 
 isow1044_t isow1044_dev = {
 		.hcan = &hcan1,
@@ -110,6 +111,11 @@ isow1044_t isow1044_dev = {
 		.dcdc_on = true,
 		.mode = ISOW1044_MODE_NORMAL,
 		.local_node_id = 1U
+};
+
+bms_t bms_dev = {
+		.huart = &hlpuart1,
+		.host_addr = BMS_HOST_ADDR
 };
 
 /* USER CODE END PV */
@@ -127,12 +133,46 @@ static void MX_RNG_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
-
+static void OnTxDone(void);
+static void OnTxTimeout(void);
+static void OnRxDone(const uint8_t *payload, uint8_t size, int8_t rssi_dbm, int8_t snr_db);
+static void OnRxTimeout(void);
+static void OnRxError(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
+int _write(int file, char *ptr, int len) {
+  for(int i = 0; i < len; i++) {
+    ITM_SendChar(*ptr++);
+  }
+  return len;
+}
 
+static void OnTxDone(void) {
+    Radio_Receive(&radio_dev, 0, true);
+}
+
+static void OnTxTimeout(void) {
+    Radio_Receive(&radio_dev, 0, true);
+}
+
+static void OnRxDone(const uint8_t *payload, uint8_t size, int8_t rssi_dbm, int8_t snr_db) {
+    Radio_Receive(&radio_dev, 0, true);
+
+    /*
+    char reply[] = "Pong LoRa";
+    Radio_Send(&radio_dev, (uint8_t *)reply, (uint8_t)strlen(reply));
+    */
+}
+
+static void OnRxTimeout(void) {
+    Radio_Receive(&radio_dev, 0, true);
+}
+
+static void OnRxError(void) {
+    Radio_Receive(&radio_dev, 0, true);
+}
 /* USER CODE END 0 */
 
 /**
@@ -172,6 +212,22 @@ int main(void)
   MX_CRC_Init();
   MX_RNG_Init();
   /* USER CODE BEGIN 2 */
+  radio_events_t radio_events_dev = {
+	  .tx_done     = OnTxDone,
+	  .tx_timeout  = OnTxTimeout,
+	  .rx_done     = OnRxDone,
+	  .rx_timeout  = OnRxTimeout,
+	  .rx_error    = OnRxError,
+	  .cad_done    = NULL
+  };
+
+  Radio_Init(&radio_dev, &radio_events_dev);
+  Radio_ConfigureLora(&radio_dev, &radio_cfg_dev);
+  Radio_Receive(&radio_dev, 0, true);
+
+  ISOW1044_Init(&isow1044_dev);
+  BMS_Init(&bms_dev);
+
   HAL_LPTIM_PWM_Start(&hlptim2, 47999, 16000); // 1s on - 0.5s off
 
   /* USER CODE END 2 */
@@ -540,6 +596,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   HAL_GPIO_Init(MOD_OPT_GPIO_Port, &GPIO_InitStruct);
 
+  /*Configure GPIO pin : LORA_INT_Pin */
+  GPIO_InitStruct.Pin = LORA_INT_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_IT_RISING;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(LORA_INT_GPIO_Port, &GPIO_InitStruct);
+
   /*Configure GPIO pin : LORA_nRST_Pin */
   GPIO_InitStruct.Pin = LORA_nRST_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_OD;
@@ -576,6 +638,10 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(ISO_FNC_GPIO_Port, &GPIO_InitStruct);
 
+  /* EXTI interrupt init*/
+  HAL_NVIC_SetPriority(EXTI2_IRQn, 5, 0);
+  HAL_NVIC_EnableIRQ(EXTI2_IRQn);
+
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
   /* USER CODE END MX_GPIO_Init_2 */
@@ -595,10 +661,22 @@ static void MX_GPIO_Init(void)
 void StartDefaultTask(void *argument)
 {
   /* USER CODE BEGIN 5 */
+  //char tx_buffer[32];
+  //uint32_t msg_counter = 0;
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+	  /*
+	  Radio_IrqProcess(&radio_dev);
+
+	  snprintf(tx_buffer, sizeof(tx_buffer), "Ping LoRa #%lu", msg_counter++);
+	  Radio_Send(&radio_dev, (uint8_t *)tx_buffer, (uint8_t)strlen(tx_buffer));
+
+	  osDelay(2000);
+	  */
+
+	  Radio_IrqProcess(&radio_dev);
+	  osDelay(10);
   }
   /* USER CODE END 5 */
 }

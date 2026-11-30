@@ -67,6 +67,7 @@ void Error_Handler(void);
 #define MOD_OPT_GPIO_Port GPIOA
 #define LORA_INT_Pin GPIO_PIN_2
 #define LORA_INT_GPIO_Port GPIOA
+#define LORA_INT_EXTI_IRQn EXTI2_IRQn
 #define LORA_nRST_Pin GPIO_PIN_3
 #define LORA_nRST_GPIO_Port GPIOA
 #define LORA_SPI1_NSS_Pin GPIO_PIN_4

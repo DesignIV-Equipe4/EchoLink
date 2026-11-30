@@ -99,10 +99,12 @@ static sx1268_error_t SX1268_SpiWriteCmd(sx1268_t *dev, sx1268_cmd_t cmd, const 
 		}
 		SX1268_NssHigh(dev);
 
+		/*
 		err = SX1268_DecodeStatus(first_status);
 		if(err != SX1268_OK) {
 			return err;
 		}
+		*/
 	} else {
 		SX1268_NssHigh(dev);
 	}
@@ -137,10 +139,12 @@ static sx1268_error_t SX1268_SpiReadCmd(sx1268_t *dev, sx1268_cmd_t cmd, uint8_t
     }
     SX1268_NssHigh(dev);
 
+    /*
     err = SX1268_DecodeStatus(rx_hdr[1]);
     if(err != SX1268_OK) {
         return err;
     }
+    */
 
     return SX1268_WaitOnBusy(dev);
 }
@@ -171,10 +175,12 @@ static sx1268_error_t SX1268_SpiWriteReg(sx1268_t *dev, uint16_t addr, const uin
     }
     SX1268_NssHigh(dev);
 
+    /*
     err = SX1268_DecodeStatus(rx_hdr[1]);
     if(err != SX1268_OK) {
         return err;
     }
+    */
 
     return SX1268_WaitOnBusy(dev);
 }
@@ -206,10 +212,12 @@ static sx1268_error_t SX1268_SpiReadReg(sx1268_t *dev, uint16_t addr, uint8_t *b
     }
     SX1268_NssHigh(dev);
 
+    /*
     err = SX1268_DecodeStatus(rx_hdr[1]);
     if(err != SX1268_OK) {
         return err;
     }
+	*/
 
     return SX1268_WaitOnBusy(dev);
 }
@@ -400,10 +408,12 @@ sx1268_error_t SX1268_Init(sx1268_t *dev) {
 		return err;
 	}
 
+	/*
 	err = SX1268_IsCommunicatingMcu(dev);
 	if(err != SX1268_OK) {
 		return err;
 	}
+	*/
 
 	err = SX1268_WaitOnBusy(dev);
 	if(err != SX1268_OK) {
