@@ -1,0 +1,5 @@
+PySide6>=6.6.0
+python-can>=4.3.0
+gs-usb>=0.3.0
+pyusb>=1.2.1
+python-can-candle>=1.2.0
