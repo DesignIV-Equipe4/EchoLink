@@ -1,13 +1,14 @@
 import sys
 from PySide6.QtWidgets import QApplication
 from ui.main_window import MainWindow
+from ui.theme import apply_dark_fusion
 
 
 def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("EchoNexus - Monitoiring CANopen / LoRa Mesh")
-    window = MainWindow()
-    window.show()
+    apply_dark_fusion(app)
+    win = MainWindow()
+    win.show()
     return app.exec()
 
 

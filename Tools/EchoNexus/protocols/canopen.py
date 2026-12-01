@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import struct
+import time
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import Any, Optional, Tuple
+
+
+RPM_UNKNOWN = 0xFFFF
+
+OUT_KEY_START = 1 << 0
+OUT_KEY_ON = 1 << 1
+OUT_HORN = 1 << 2
+OUT_BEACON = 1 << 3
+OUT_ALL_MASK = 0x0F
+
+OUTPUT_DEFS: tuple[tuple[int, str, str], ...] = (
+    (OUT_KEY_START, "KEY_START", "START"),
+    (OUT_KEY_ON, "KEY_ON", "ON"),
+    (OUT_HORN, "HORN", "HORN"),
+    (OUT_BEACON, "BEACON", "BCN"),
+)
+
+LORA_DIR_TX_BIT = 1 << 7
+
+INNOMAKER_BACKENDS = ["gs_usb", "candle", "socketcan"]
+BITRATES = [125000, 250000, 500000, 1000000]
+
+# Correspondance exacte avec sx1268_lora_bw_t (sx1268.h)
+LORA_BW_LABELS: dict[int, str] = {
+    0x00: "7.8 kHz",
+    0x08: "10.4 kHz",
+    0x01: "15.6 kHz",
+    0x09: "20.8 kHz",
+    0x02: "31.2 kHz",
+    0x0A: "41.7 kHz",
+    0x03: "62.5 kHz",
+    0x04: "125 kHz",
+    0x05: "250 kHz",
+    0x06: "500 kHz",
+}
+
+RADIO_STATE_LABELS: dict[int, str] = {
+    0: "IDLE",
+    1: "RX",
+    2: "TX",
+    3: "CAD",
+}
+
+RADIO_ERR_LABELS: dict[int, str] = {
+    0:  "OK",
+    1:  "NULL_PTR",
+    2:  "PARAM",
+    3:  "FREQ",
+    4:  "NO_COMM",
+    5:  "BUSY_TO",
+    6:  "SPI",
+    7:  "CMD_REJ",
+    8:  "REG_ERR",
+    9:  "CALIB",
+    10: "TCXO",
+    11: "RF_FAULT",
+    12: "OVERFLOW",
+}
+
+
+class CobIdBase(IntEnum):
+    TPDO1 = 0x180
+    RPDO1 = 0x200
+    TPDO2 = 0x280
+    RPDO2 = 0x300
+    TPDO3 = 0x380
+    HEARTBEAT = 0x700
+
+
+class CanCommand(IntEnum):
+    START = 0
+    STOP = 1
+    OUTPUT_SET = 2
+
+
+class MachineState(IntEnum):
+    STOPPED = 0
+    STARTING = 1
+    RUNNING = 2
+    START_FAILED = 3
+    STOPPING = 4
+    STOP_FAILED = 5
+
+
+class CmdStatus(IntEnum):
+    NONE = 0
+    AWAITING_ACK = 1
+    ACKED = 2
+    NO_ACK = 3
+
+
+class StartPhase(IntEnum):
+    HORN = 0
+    CRANK = 1
+    SETTLE = 2
+    PAUSE = 3
+
+
+class LoraPayloadKind(IntEnum):
+    START = 0
+    STOP = 1
+    REPORT = 2
+    OUTPUT_SET = 3
+
+
+@dataclass
+class CmdPayload:
+    cmd: CanCommand
+    target_id: int
+    out_mask: int
+    out_vals: int
+
+
+@dataclass
+class MachineStatePayload:
+    machine_id: int
+    state: MachineState
+    status_or_phase: int
+    outputs: int
+    rpm: int
+    rssi_dbm: int
+    snr_db: int
+
+    @property
+    def key_start(self) -> bool:
+        return bool(self.outputs & OUT_KEY_START)
+
+    @property
+    def key_on(self) -> bool:
+        return bool(self.outputs & OUT_KEY_ON)
+
+    @property
+    def horn(self) -> bool:
+        return bool(self.outputs & OUT_HORN)
+
+    @property
+    def beacon(self) -> bool:
+        return bool(self.outputs & OUT_BEACON)
+
+
+@dataclass
+class SimReplyPayload:
+    rpm: int
+    outputs: int
+    above_threshold: bool
+
+
+@dataclass
+class LoraDebugPayload:
+    src_id: int
+    dst_id: int
+    kind: int
+    is_tx: bool
+    sf: int
+    ttl: int
+    rssi_dbm: int
+    snr_db: int
+    tx_pwr_dbm: int
+    tx_dropped: int
+
+
+@dataclass
+class BaseInfoPayload:
+    local_mesh_id: int
+    sf: int
+    bw_code: int
+    tx_pwr_dbm: int
+    radio_state: int
+    rx_boosted: bool
+    is_base: bool
+    radio_error: int
+    active_machines: int
+    tx_dropped: int
+    freq_mhz: float
+
+
+@dataclass
+class DecodedFrame:
+    timestamp: float
+    direction: str
+    arb_id: int
+    service: str
+    node_id: int
+    raw: bytes
+    payload: Optional[Any]
+    summary: str
+
+
+def cob_id(base: CobIdBase, canopen_node_id: int) -> int:
+    return int(base) + (canopen_node_id & 0x7F)
+
+
+def fmt_sf(sf: int) -> str:
+    return f"SF{sf}" if 5 <= sf <= 12 else "--"
+
+
+def fmt_outputs(bits: int, mask: int = OUT_ALL_MASK, active_only: bool = False) -> str:
+    if active_only:
+        active = [short for bit, _, short in OUTPUT_DEFS if (mask & bit) and (bits & bit)]
+        return " ".join(active) if active else "OFF"
+    parts = [f"{name}:{'ON' if (bits & bit) else 'OFF'}" for bit, name, _ in OUTPUT_DEFS if mask & bit]
+    return " ".join(parts) if parts else "-"
+
+
+def encode_rpdo1(node_id: int, cmd: CanCommand, target_id: int, out_mask: int = 0, out_vals: int = 0) -> Tuple[int, bytes]:
+    return cob_id(CobIdBase.RPDO1, node_id), struct.pack(
+        "<BBBB", int(cmd), target_id & 0xFF, out_mask & OUT_ALL_MASK, out_vals & OUT_ALL_MASK
+    )
+
+
+def encode_rpdo2(node_id: int, rpm: int, outputs: int, above_threshold: bool) -> Tuple[int, bytes]:
+    return cob_id(CobIdBase.RPDO2, node_id), struct.pack(
+        "<HBB", rpm & 0xFFFF, outputs & OUT_ALL_MASK, 1 if above_threshold else 0
+    )
+
+
+def _enum(cls, val: int):
+    try:
+        return cls(val)
+    except ValueError:
+        return val
+
+
+def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[float] = None) -> DecodedFrame:
+    now = ts if ts is not None else time.time()
+    base, node_id = arb_id & 0x780, arb_id & 0x07F
+    n = len(data)
+
+    if base == CobIdBase.RPDO1 and n == 4:
+        c, target, mask, vals = struct.unpack("<BBBB", data)
+        cmd = _enum(CanCommand, c)
+        p = CmdPayload(cmd, target, mask & OUT_ALL_MASK, vals & OUT_ALL_MASK)
+        cname = cmd.name if isinstance(cmd, CanCommand) else f"CMD({c})"
+        extra = f" [{fmt_outputs(vals, mask)}]" if cmd == CanCommand.OUTPUT_SET else ""
+        return DecodedFrame(now, direction, arb_id, "RPDO1", node_id, data, p, f"{cname} -> Mesh#{target}{extra}")
+
+    if base == CobIdBase.TPDO1 and n == 8:
+        mid, st_raw, sp, outs, rpm, rssi, snr = struct.unpack("<BBBBHbb", data)
+        st = _enum(MachineState, st_raw)
+        p = MachineStatePayload(mid, st, sp, outs & OUT_ALL_MASK, rpm, rssi, snr)
+        st_txt = st.name if isinstance(st, MachineState) else f"ST({st_raw})"
+        rpm_txt = "--" if rpm == RPM_UNKNOWN else f"{rpm} RPM"
+        cmd_st = _enum(CmdStatus, sp)
+        sp_txt = cmd_st.name if isinstance(cmd_st, CmdStatus) else str(sp)
+        summary = f"Mesh#{mid} {st_txt} ({sp_txt}) | {rpm_txt} | [{fmt_outputs(outs, active_only=True)}] | {rssi}dBm/{snr:+d}dB"
+        return DecodedFrame(now, direction, arb_id, "TPDO1", node_id, data, p, summary)
+
+    if base == CobIdBase.RPDO2 and n == 4:
+        rpm, outs, flg = struct.unpack("<HBB", data)
+        p = SimReplyPayload(rpm, outs & OUT_ALL_MASK, bool(flg & 1))
+        rpm_txt = "UNKNOWN" if rpm == RPM_UNKNOWN else f"{rpm} RPM"
+        return DecodedFrame(now, direction, arb_id, "RPDO2", node_id, data, p, f"Sim -> {rpm_txt} | [{fmt_outputs(outs, active_only=True)}]")
+
+    if base == CobIdBase.TPDO2 and n == 8:
+        src, dst, kd, sf_ttl, rssi, snr, pwr, drop = struct.unpack("<BBBBbbbB", data)
+        is_tx = bool(kd & LORA_DIR_TX_BIT)
+        kind = _enum(LoraPayloadKind, kd & 0x7F)
+        ttl = sf_ttl & 0x0F
+        sf = (sf_ttl >> 4) & 0x0F
+        p = LoraDebugPayload(src, dst, kind, is_tx, sf, ttl, rssi, snr, pwr, drop)
+        kname = kind.name if isinstance(kind, LoraPayloadKind) else f"K{kd & 0x7F}"
+        d_txt = "TX" if is_tx else "RX"
+        summary = f"LoRa {d_txt} [{kname}] #{src}->#{dst} | {fmt_sf(sf)} TTL={ttl} | {rssi}dBm {snr:+d}dB | TX={pwr}dBm | drop={drop}"
+        return DecodedFrame(now, direction, arb_id, "TPDO2", node_id, data, p, summary)
+
+    if base == CobIdBase.TPDO3 and n == 8:
+        mid, bw_sf, pwr, rflags, machines, drop, freq_100k = struct.unpack("<BBbBBBH", data)
+        sf = bw_sf & 0x0F
+        bw_code = (bw_sf >> 4) & 0x0F
+        rstate = rflags & 0x03
+        boost = bool((rflags >> 2) & 0x01)
+        is_base = bool((rflags >> 3) & 0x01)
+        rerr = (rflags >> 4) & 0x0F
+        freq_mhz = freq_100k / 10.0
+        p = BaseInfoPayload(mid, sf, bw_code, pwr, rstate, boost, is_base, rerr, machines, drop, freq_mhz)
+        role_txt = "BASE" if is_base else "MACHINE"
+        bw_txt = LORA_BW_LABELS.get(bw_code, f"BW({bw_code})")
+        st_txt = RADIO_STATE_LABELS.get(rstate, str(rstate))
+        summary = f"Local [{role_txt} #{mid}] {freq_mhz:.1f}MHz {fmt_sf(sf)}/{bw_txt} TX={pwr}dBm {st_txt} | Nœuds={machines} Drop={drop}"
+        return DecodedFrame(now, direction, arb_id, "TPDO3", node_id, data, p, summary)
+
+    if base == CobIdBase.HEARTBEAT and n >= 1:
+        return DecodedFrame(now, direction, arb_id, "HB", node_id, data, None, f"Heartbeat Node#{node_id} = 0x{data[0]:02X}")
+
+    return DecodedFrame(now, direction, arb_id, "RAW", node_id, data, None, data.hex(" ").upper())

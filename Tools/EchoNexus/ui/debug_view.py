@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+import csv
+import datetime
+from typing import Dict, List, Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.manager import BaseStationInfo, EchoLinkManager, MeshNodeInfo
+from protocols.canopen import (
+    DecodedFrame,
+    LORA_BW_LABELS,
+    RADIO_ERR_LABELS,
+    RADIO_STATE_LABELS,
+    RPM_UNKNOWN,
+    fmt_outputs,
+    fmt_sf,
+)
+from ui.theme import pill_style
+
+
+MESH_COLS = ["Mesh ID", "État", "CMD", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
+LOG_COLS = ["Heure", "Dir", "COB-ID", "PDO", "Hex", "Décodage"]
+MAX_ROWS = 800
+
+
+class DebugView(QWidget):
+    def __init__(self, mgr: EchoLinkManager, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.mgr = mgr
+        self._node_rows: Dict[int, int] = {}
+        self._frames: List[DecodedFrame] = []
+        self._paused = False
+        self._build_ui()
+
+        self.mgr.node_updated.connect(self._on_node)
+        self.mgr.base_info_updated.connect(self._on_base_info)
+        self.mgr.bus.connection_changed.connect(self._on_conn_changed)
+        self.mgr.frame_logged.connect(self._on_frame)
+        self._on_base_info(self.mgr.base_info)
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 6, 0, 0)
+        root.setSpacing(10)
+
+        # ---- Carte Base infos ----
+        root.addWidget(self._build_base_info_card())
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+
+        # ---- Haut : Nœuds du Mesh LoRa ----
+        top_card = QFrame(objectName="Card")
+        tl = QVBoxLayout(top_card)
+        tl.setContentsMargins(12, 10, 12, 10)
+        tl.addWidget(QLabel("Nœuds du Mesh LoRa", objectName="Title"))
+
+        self.tbl_mesh = QTableWidget(0, len(MESH_COLS))
+        self.tbl_mesh.setHorizontalHeaderLabels(MESH_COLS)
+        self.tbl_mesh.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_mesh.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl_mesh.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        tl.addWidget(self.tbl_mesh)
+        splitter.addWidget(top_card)
+
+        # ---- Bas : Moniteur CANopen / LoRa ----
+        bot_card = QFrame(objectName="Card")
+        bl = QVBoxLayout(bot_card)
+        bl.setContentsMargins(12, 10, 12, 10)
+
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("Moniteur CANopen & Paquets LoRa", objectName="Title"))
+        bar.addStretch()
+
+        self.cmb_filter = QComboBox()
+        self.cmb_filter.addItems(["TOUS", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "HB", "RAW"])
+        self.txt_search = QLineEdit()
+        self.txt_search.setPlaceholderText("Filtrer (ex: SF7, Mesh#1, 0x181)...")
+        self.txt_search.setMaximumWidth(220)
+        self.btn_pause = QPushButton("Pause")
+        self.btn_pause.setCheckable(True)
+        self.btn_clear = QPushButton("Vider")
+        self.btn_csv = QPushButton("CSV")
+
+        for w in [self.cmb_filter, self.txt_search, self.btn_pause, self.btn_clear, self.btn_csv]:
+            bar.addWidget(w)
+        bl.addLayout(bar)
+
+        self.tbl_log = QTableWidget(0, len(LOG_COLS))
+        self.tbl_log.setHorizontalHeaderLabels(LOG_COLS)
+        self.tbl_log.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tbl_log.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        hdr = self.tbl_log.horizontalHeader()
+        for c in range(len(LOG_COLS) - 1):
+            hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(len(LOG_COLS) - 1, QHeaderView.ResizeMode.Stretch)
+        bl.addWidget(self.tbl_log)
+        splitter.addWidget(bot_card)
+
+        splitter.setSizes([185, 315])
+        root.addWidget(splitter, stretch=1)
+
+        self.btn_pause.toggled.connect(self._toggle_pause)
+        self.btn_clear.clicked.connect(self._clear_log)
+        self.btn_csv.clicked.connect(self._export_csv)
+        self.cmb_filter.currentTextChanged.connect(self._rebuild_log)
+        self.txt_search.textChanged.connect(self._rebuild_log)
+
+    def _build_base_info_card(self) -> QFrame:
+        card = QFrame(objectName="Card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        hdr.addWidget(QLabel("Poste de base actuel (Local)", objectName="Title"))
+        self.lbl_base_role = QLabel("RÔLE : --")
+        self.lbl_base_role.setStyleSheet(pill_style("#1F2937", "#9CA3AF"))
+        self.lbl_base_radio_err = QLabel("RADIO : --")
+        self.lbl_base_radio_err.setStyleSheet(pill_style("#1F2937", "#9CA3AF"))
+        self.lbl_base_bus = QLabel("CAN : DÉCONNECTÉ")
+        self.lbl_base_bus.setStyleSheet(pill_style("#374151", "#E5E7EB"))
+
+        hdr.addSpacing(8)
+        hdr.addWidget(self.lbl_base_role)
+        hdr.addWidget(self.lbl_base_radio_err)
+        hdr.addStretch()
+        hdr.addWidget(self.lbl_base_bus)
+        lay.addLayout(hdr)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(2)
+
+        self._base_fields: Dict[str, QLabel] = {}
+        specs = [
+            ("mesh_id", "Mesh ID / CAN #"),
+            ("mod", "Modulation (SF / BW)"),
+            ("freq", "Fréquence"),
+            ("tx_pwr", "TX Power / Boost"),
+            ("rstate", "État Radio"),
+            ("machines", "Nœuds / Drops"),
+            ("can_cnt", "Trames CAN (TX / RX)"),
+            ("seen", "Dernière MAJ"),
+        ]
+        for idx, (key, caption) in enumerate(specs):
+            row_base = (idx // 4) * 2
+            col = idx % 4
+            grid.addWidget(QLabel(caption, objectName="Muted"), row_base, col)
+            val = QLabel("--")
+            val.setStyleSheet("font-family: 'Consolas', 'JetBrains Mono', monospace; font-weight: 600; color: #F3F4F6;")
+            self._base_fields[key] = val
+            grid.addWidget(val, row_base + 1, col)
+
+        lay.addLayout(grid)
+        return card
+
+    def _on_conn_changed(self, ok: bool, info: str) -> None:
+        self.lbl_base_bus.setText(f"CAN : {info}" if ok else "CAN : DÉCONNECTÉ")
+        self.lbl_base_bus.setStyleSheet(pill_style("#065F46", "#D1FAE5") if ok else pill_style("#374151", "#E5E7EB"))
+        self._on_base_info(self.mgr.base_info)
+
+    def _on_base_info(self, b: BaseStationInfo) -> None:
+        self._base_fields["can_cnt"].setText(f"{b.can_tx_count} TX / {b.can_rx_count} RX")
+
+        if not b.has_telemetry:
+            self._base_fields["mesh_id"].setText(f"-- / CAN #{self.mgr.local_can_id}")
+            return
+
+        role_txt = "BASE" if b.is_base else "MACHINE"
+        self.lbl_base_role.setText(f"RÔLE : {role_txt}")
+        self.lbl_base_role.setStyleSheet(pill_style("#1D4ED8" if b.is_base else "#374151"))
+
+        err_txt = RADIO_ERR_LABELS.get(b.radio_error, f"ERR({b.radio_error})")
+        self.lbl_base_radio_err.setText(f"RADIO : {err_txt}")
+        self.lbl_base_radio_err.setStyleSheet(
+            pill_style("#065F46", "#D1FAE5") if b.radio_error == 0 else pill_style("#991B1B", "#FEE2E2")
+        )
+
+        bw_txt = LORA_BW_LABELS.get(b.bw_code, f"BW({b.bw_code})")
+        rstate_txt = RADIO_STATE_LABELS.get(b.radio_state, str(b.radio_state))
+        boost_txt = "BOOST" if b.rx_boosted else "STD"
+        ts = datetime.datetime.fromtimestamp(b.last_seen).strftime("%H:%M:%S") if b.last_seen else "--"
+
+        self._base_fields["mesh_id"].setText(f"#{b.local_mesh_id} / CAN #{self.mgr.local_can_id}")
+        self._base_fields["mod"].setText(f"{fmt_sf(b.sf)} / {bw_txt}")
+        self._base_fields["freq"].setText(f"{b.freq_mhz:.1f} MHz" if b.freq_mhz > 0 else "--")
+        self._base_fields["tx_pwr"].setText(f"{b.tx_pwr_dbm} dBm · {boost_txt}")
+        self._base_fields["rstate"].setText(rstate_txt)
+        self._base_fields["machines"].setText(f"{b.active_machines} actifs · {b.tx_dropped} drops")
+        self._base_fields["seen"].setText(ts)
+
+    def _on_node(self, n: MeshNodeInfo) -> None:
+        if n.mesh_id not in self._node_rows:
+            r = self.tbl_mesh.rowCount()
+            self.tbl_mesh.insertRow(r)
+            self._node_rows[n.mesh_id] = r
+        r = self._node_rows[n.mesh_id]
+        out_txt = fmt_outputs(n.outputs, active_only=True)
+        ts = datetime.datetime.fromtimestamp(n.last_seen).strftime("%H:%M:%S") if n.last_seen else "--"
+        vals = [
+            f"#{n.mesh_id}",
+            n.state.name,
+            n.cmd_status.name,
+            "--" if n.rpm == RPM_UNKNOWN else str(n.rpm),
+            out_txt,
+            fmt_sf(n.sf),
+            f"{n.rssi_dbm} dBm / {n.snr_db:+d} dB",
+            str(n.last_ttl),
+            f"{n.tx_pwr_dbm} dBm",
+            str(n.tx_dropped),
+            ts,
+        ]
+        for c, txt in enumerate(vals):
+            item = QTableWidgetItem(txt)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.tbl_mesh.setItem(r, c, item)
+
+    def _matches(self, f: DecodedFrame) -> bool:
+        srv = self.cmb_filter.currentText()
+        if srv != "TOUS" and f.service != srv:
+            return False
+        q = self.txt_search.text().strip().lower()
+        return not q or q in f"0x{f.arb_id:03x} {f.service} {f.summary} {f.raw.hex(' ')}".lower()
+
+    def _on_frame(self, f: DecodedFrame) -> None:
+        self._frames.append(f)
+        if len(self._frames) > MAX_ROWS:
+            self._frames.pop(0)
+        if not self._paused and self._matches(f):
+            self._append_log_row(f)
+
+    def _append_log_row(self, f: DecodedFrame) -> None:
+        if self.tbl_log.rowCount() >= MAX_ROWS:
+            self.tbl_log.removeRow(0)
+        r = self.tbl_log.rowCount()
+        self.tbl_log.insertRow(r)
+        ts = datetime.datetime.fromtimestamp(f.timestamp).strftime("%H:%M:%S.%f")[:-3]
+        vals = [ts, f.direction, f"0x{f.arb_id:03X}", f.service, f.raw.hex(" ").upper(), f.summary]
+        tint = QColor("#152232") if f.direction == "TX" else QColor("#16231D")
+        for c, txt in enumerate(vals):
+            item = QTableWidgetItem(txt)
+            item.setBackground(tint)
+            if c < 4:
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.tbl_log.setItem(r, c, item)
+        self.tbl_log.scrollToBottom()
+
+    def _toggle_pause(self, paused: bool) -> None:
+        self._paused = paused
+        self.btn_pause.setText("Reprendre" if paused else "Pause")
+
+    def _clear_log(self) -> None:
+        self._frames.clear()
+        self.tbl_log.setRowCount(0)
+
+    def _rebuild_log(self) -> None:
+        self.tbl_log.setRowCount(0)
+        for f in self._frames:
+            if self._matches(f):
+                self._append_log_row(f)
+
+    def _export_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Exporter log CANopen", "echolink_debug.csv", "CSV (*.csv)")
+        if not path:
+            return
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(LOG_COLS)
+            for f in self._frames:
+                ts = datetime.datetime.fromtimestamp(f.timestamp).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+                w.writerow([ts, f.direction, f"0x{f.arb_id:03X}", f.service, f.raw.hex(" ").upper(), f.summary])
