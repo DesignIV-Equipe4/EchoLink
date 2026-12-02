@@ -27,6 +27,8 @@ size_t packet_encode(const Packet *packet, uint8_t *buffer, size_t capacity) {
     write_u32_le(buffer, &offset, packet->payload.value.report.ack_id);
     write_u8(buffer, &offset, packet->payload.value.report.state);
     write_u16_le(buffer, &offset, packet->payload.value.report.rpm);
+    write_u16_le(buffer, &offset, packet->payload.value.report.error_code);
+    write_u16_le(buffer, &offset, packet->payload.value.report.error_detail);
     break;
   default:
     return 0;
@@ -61,7 +63,9 @@ int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet) {
     ReportPayload *r = &packet->payload.value.report;
     if (!read_u32_le(buffer, buf_len, &offset, &r->ack_id) ||
         !read_u8(buffer, buf_len, &offset, &r->state) ||
-        !read_u16_le(buffer, buf_len, &offset, &r->rpm)) {
+        !read_u16_le(buffer, buf_len, &offset, &r->rpm) ||
+		!read_u16_le(buffer, buf_len, &offset, &r->error_code) ||
+		!read_u16_le(buffer, buf_len, &offset, &r->error_detail)) {
       return 0;
     }
     if (r->state >= MACHINE_STATE_COUNT) {

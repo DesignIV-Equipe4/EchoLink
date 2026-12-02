@@ -2,7 +2,7 @@
  * LoraComm -- EchoLink glue
  */
 
-#include "lora_app.h"
+#include "Comm/lora_app.h"
 
 #include "Drivers/radio.h"
 #include "FreeRTOS.h"

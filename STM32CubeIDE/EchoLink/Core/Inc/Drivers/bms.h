@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+// TODO: validate BMS baudrate and 7-8-9bits format
 
 #define BMS_START_FLAG 			0xA5U
 #define BMS_RESPONSE_ADDR     	0x01U

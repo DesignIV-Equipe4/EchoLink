@@ -49,6 +49,8 @@ typedef struct {
   CmdStatus cmd; // status of the last command sent
   uint32_t cmd_id;
   uint32_t cmd_sent_ms;
+  uint16_t last_error;
+  uint16_t last_error_detail;
 } MachineEntry;
 
 typedef struct {
@@ -84,6 +86,8 @@ typedef struct {
   uint8_t round;
   StartPhase phase; // only meaningful while MACHINE_STARTING
   uint32_t last_report_ms;
+  uint16_t last_error;
+  uint16_t last_error_detail;
 
   // base role: read by external code
   MachineEntry machines[LORA_MAX_MACHINES];

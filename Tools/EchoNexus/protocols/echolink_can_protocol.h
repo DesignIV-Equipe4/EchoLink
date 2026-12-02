@@ -13,6 +13,7 @@
 #define CANOPEN_TPDO2_BASE          0x280U  // STM32 -> PC : LoRa Packet Debug
 #define CANOPEN_RPDO2_BASE          0x300U  // PC B -> STM32 B : RPM & Outputs
 #define CANOPEN_TPDO3_BASE          0x380U  // STM32 -> PC : Local Base Station Info
+#define CANOPEN_EMCY_BASE           0x080U  // STM32 -> PC : Emergency (Error) Messages
 
 /* Bitmasks outputs (TPDO1 / RPDO1 / RPDO2) */
 #define CAN_OUT_KEY_START           (1U << 0U)
@@ -29,6 +30,7 @@
 #define CAN_PACK_SF_BW(sf, bw)      ((uint8_t)((((bw) & 0x0FU) << 4U) | ((sf) & 0x0FU)))
 #define CAN_PACK_RADIO_FLAGS(state, boost, is_base, err) \
     ((uint8_t)(((state) & 0x03U) | (((boost) ? 1U : 0U) << 2U) | (((is_base) ? 1U : 0U) << 3U) | (((err) & 0x0FU) << 4U)))
+    
 
 typedef enum {
     CAN_CMD_START   = 0U,   // PAYLOAD_START
@@ -85,10 +87,18 @@ typedef struct __attribute__((packed)) {
     uint16_t freq_100khz;     // Frequency in 100 kHz units
 } can_tpdo3_base_info_t;
 
+typedef struct __attribute__((packed)) {
+    uint16_t error_code;      // err_code_t
+    uint8_t  source_node_id;  // 0 = Base, 1..255 = Machine
+    uint8_t  detail_lo;       // LSB context
+    uint32_t rtc_epoch;       // Base RTC
+} can_emcy_log_t;
+
 _Static_assert(sizeof(can_rpdo1_cmd_t) == 4U, "RPDO1 size mismatch");
 _Static_assert(sizeof(can_tpdo1_state_t) == 8U, "TPDO1 size mismatch");
 _Static_assert(sizeof(can_rpdo2_sim_t) == 4U, "RPDO2 size mismatch");
 _Static_assert(sizeof(can_tpdo2_lora_debug_t) == 8U, "TPDO2 size mismatch");
 _Static_assert(sizeof(can_tpdo3_base_info_t) == 8U, "TPDO3 size mismatch");
+_Static_assert(sizeof(can_emcy_log_t) == 8U, "EMCY size mismatch");
 
 #endif /* INC_PROTOCOLS_ECHOLINK_CAN_PROTOCOL_H_ */

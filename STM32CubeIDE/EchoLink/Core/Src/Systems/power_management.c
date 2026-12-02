@@ -1,11 +1,3 @@
-/*
- * power_management.c
- *
- *  Created on: 26 nov. 2026
- *      Author: gagno
- */
-
-
 #include "Systems/power_management.h"
 #include "main.h"
 

@@ -5,7 +5,7 @@
 
 // sizes: header = source + dest + id + ttl, kind, report, crc32
 #define PACKET_HEADER_SIZE 13
-#define PACKET_REPORT_SIZE 7
+#define PACKET_REPORT_SIZE 11
 #define PACKET_CRC_SIZE 4
 #define PACKET_MAX_SIZE                                                        \
   (PACKET_HEADER_SIZE + 1 + PACKET_REPORT_SIZE + PACKET_CRC_SIZE)
@@ -34,9 +34,11 @@ typedef enum {
 } MachineState;
 
 typedef struct {
-  uint32_t ack_id; // request id when response, unsolicited = 0
-  uint8_t state;   // MachineState
-  uint16_t rpm;    // RPM_UNKNOWN when no recent reading
+  uint32_t ack_id; 			// request id when response, unsolicited = 0
+  uint8_t state;   			// MachineState
+  uint16_t rpm;    			// RPM_UNKNOWN when no recent reading
+  uint16_t error_code;		// ERR_NONE when no linked error or no fail
+  uint16_t error_detail;	// Depend on linked error if exists
 } ReportPayload;
 
 // no recent reading

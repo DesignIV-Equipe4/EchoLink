@@ -26,7 +26,9 @@
 #include "Drivers/isow1044.h"
 #include "Drivers/radio.h"
 #include "Drivers/bms.h"
-#include "lora_app.h"
+#include "Systems/base_rtc.h"
+#include "Systems/error_log.h"
+#include "Comm/lora_app.h"
 #include <string.h>
 #include <stdio.h>
 /* USER CODE END Includes */
@@ -219,7 +221,18 @@ int main(void)
   MX_CRC_Init();
   MX_RNG_Init();
   /* USER CODE BEGIN 2 */
+
   // radio init and RX are done by loraTask (lora_app.c)
+  // TODO: need to be move of lora_app.c either
+  bool is_base = (HAL_GPIO_ReadPin(MOD_OPT_GPIO_Port, MOD_OPT_Pin) == GPIO_PIN_SET);
+  uint32_t local_id = is_base ? 0U : fw_machine_id();
+
+  if(is_base) {
+      BaseRtc_Init();
+  }
+
+  ErrLog_Init(is_base, local_id, is_base ? BaseRtc_GetEpoch : NULL);
+
   ISOW1044_Init(&isow1044_dev);
   BMS_Init(&bms_dev);
 
@@ -481,7 +494,7 @@ static void MX_LPUART1_UART_Init(void)
   /* USER CODE END LPUART1_Init 1 */
   hlpuart1.Instance = LPUART1;
   hlpuart1.Init.BaudRate = 209700;
-  hlpuart1.Init.WordLength = UART_WORDLENGTH_7B;
+  hlpuart1.Init.WordLength = UART_WORDLENGTH_8B;
   hlpuart1.Init.StopBits = UART_STOPBITS_1;
   hlpuart1.Init.Parity = UART_PARITY_NONE;
   hlpuart1.Init.Mode = UART_MODE_TX_RX;

@@ -16,6 +16,7 @@ typedef enum {
 	ISOW1044_OK = 0,
 	ISOW1044_ERR_NULL_PTR,
 	ISOW1044_ERR_CAN,
+	ISOW1044_ERR_TX_BUSY,
 	ISOW1044_ERR_CMD,
 	ISOW1044_ERR_MAX
 } isow1044_error_t;
@@ -34,6 +35,7 @@ typedef struct {
 
 
 isow1044_error_t ISOW1044_Init(isow1044_t *dev);
+
 void ISOW1044_SetMode(isow1044_t *dev, isow1044_mode_t mode);
 void ISOW1044_EnableDcdc(isow1044_t *dev, bool enable);
 bool ISOW1044_IsFaultActive(isow1044_t *dev);

@@ -7,6 +7,7 @@
 
 
 #include "Drivers/bms.h"
+#include "Systems/error_log.h"
 #include <string.h>
 
 
@@ -124,6 +125,15 @@ static bms_error_t BMS_TransceiveSingle(bms_t *bms, bms_cmd_t cmd, uint8_t rx_da
     memcpy(rx_data, &rx[4], BMS_DATA_LEN);
 
     return BMS_OK;
+}
+
+static void BMS_Log(bms_error_t err, bms_cmd_t cmd, bms_error_t *first_err) {
+    if(err != BMS_OK) {
+        ErrLog_PushLocal(ERR_FROM_BMS_HW(err), 0U, (uint16_t)cmd);
+        if(*first_err == BMS_OK) {
+            *first_err = err;
+        }
+    }
 }
 
 
@@ -351,20 +361,48 @@ bms_error_t BMS_GetFailureStatus(bms_t *bms) {
     return BMS_OK;
 }
 
-// TODO: add errors listing instead of simply return BMS_OK
 bms_error_t BMS_UpdateAll(bms_t *bms) {
-	bms_error_t err = BMS_OK;
-    err = BMS_GetGenericStatus(bms);
-    err = BMS_GetSocVoltageCurrent(bms);
-    err = BMS_GetMinMaxVoltage(bms);
-    err = BMS_GetMinMaxTemp(bms);
-    err = BMS_GetMosStatus(bms);
-    err = BMS_GetCellVoltages(bms);
-    err = BMS_GetCellTemps(bms);
-    err = BMS_GetCellBalance(bms);
-    err = BMS_GetFailureStatus(bms);
+    if(bms == NULL) {
+        ErrLog_PushLocal(ERR_FROM_BMS_HW(BMS_ERR_NULL_PTR), 0U, 0U);
+        return BMS_ERR_NULL_PTR;
+    }
 
-    return err;
+    bms_error_t first_err = BMS_OK;
+    bms_error_t err;
+
+    err = BMS_GetGenericStatus(bms);
+    BMS_Log(err, BMS_CMD_GENERIC_STATUS, &first_err);
+
+    err = BMS_GetSocVoltageCurrent(bms);
+    BMS_Log(err, BMS_CMD_SOC_VOLT_CURR, &first_err);
+
+    err = BMS_GetMinMaxVoltage(bms);
+    BMS_Log(err, BMS_CMD_MIN_MAX_VOLT, &first_err);
+
+    err = BMS_GetMinMaxTemp(bms);
+    BMS_Log(err, BMS_CMD_MIN_MAX_TEMP, &first_err);
+
+    err = BMS_GetMosStatus(bms);
+    BMS_Log(err, BMS_CMD_MOS_STATUS, &first_err);
+
+    err = BMS_GetCellVoltages(bms);
+    BMS_Log(err, BMS_CMD_CELL_VOLTAGES, &first_err);
+
+    err = BMS_GetCellTemps(bms);
+    BMS_Log(err, BMS_CMD_CELL_TEMPS, &first_err);
+
+    err = BMS_GetCellBalance(bms);
+    BMS_Log(err, BMS_CMD_CELL_BALANCE, &first_err);
+
+    err = BMS_GetFailureStatus(bms);
+    BMS_Log(err, BMS_CMD_FALURE_STATUS, &first_err);
+
+    if((err == BMS_OK) && (bms->data.faults.fault_code != 0U)) {
+        uint16_t fault_detail = (uint16_t)(((uint16_t)bms->data.faults.protection_fault << 8U) | (uint16_t)bms->data.faults.fault_code);
+        ErrLog_PushLocal(ERR_BMS_INTERNAL_FAULT, 0U, fault_detail);
+    }
+
+    return first_err;
 }
 
 bool BMS_IsCellBalancing(const bms_t *bms, uint8_t cell_index) {

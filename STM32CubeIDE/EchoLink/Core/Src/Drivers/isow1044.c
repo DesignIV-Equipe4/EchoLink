@@ -1,4 +1,5 @@
 #include "Drivers/isow1044.h"
+#include "Systems/error_log.h"
 #include <stddef.h>
 
 
@@ -85,7 +86,8 @@ void ISOW1044_SetNodeId(isow1044_t *dev, uint8_t id) {
 }
 
 isow1044_error_t ISOW1044_Send(isow1044_t *dev, uint32_t std_id, uint8_t *tx_data, uint8_t length) {
-	if(tx_data == NULL) {
+	if((dev == NULL) || (dev->hcan == NULL) || (tx_data == NULL)) {
+		ErrLog_PushLocal(ERR_FROM_CAN_HW(ISOW1044_ERR_NULL_PTR), 0U, (uint16_t)(std_id & 0x7FFU));
 		return ISOW1044_ERR_NULL_PTR;
 	}
 
@@ -100,12 +102,14 @@ isow1044_error_t ISOW1044_Send(isow1044_t *dev, uint32_t std_id, uint8_t *tx_dat
 	tx_header.TransmitGlobalTime = DISABLE;
 
 	// Check available mailbox transmissions
-	if(HAL_CAN_GetTxMailboxesFreeLevel(dev->hcan) == 0) {
-		return ISOW1044_OK; // Busy
+	if(HAL_CAN_GetTxMailboxesFreeLevel(dev->hcan) == 0U) {
+		ErrLog_PushLocal(ERR_FROM_CAN_HW(ISOW1044_ERR_TX_BUSY), 0U, (uint16_t)(std_id & 0x7FFU));
+		return ISOW1044_ERR_TX_BUSY;
 	}
 
 	HAL_StatusTypeDef hal_err = HAL_CAN_AddTxMessage(dev->hcan, &tx_header, tx_data, &tx_mailbox);
 	if(hal_err != HAL_OK) {
+		ErrLog_PushLocal(ERR_FROM_CAN_HW(ISOW1044_ERR_CAN), 0U, (uint16_t)(std_id & 0x7FFU));
 		return ISOW1044_ERR_CAN;
 	}
 
