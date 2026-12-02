@@ -25,16 +25,16 @@ from core.manager import EchoLinkManager, MeshNodeInfo
 from core.simulator import SimSettings
 from protocols.canopen import CmdStatus, MachineState, OUTPUT_DEFS, RPM_UNKNOWN
 from ui.icons import icon_play, icon_reset, icon_stop
-from ui.theme import pill_style
+from ui.theme import pill_preset
 
 
 STATE_VISUALS = {
-    MachineState.STOPPED: ("ARRÊTÉ", "#374151", "#E5E7EB"),
-    MachineState.STARTING: ("DÉMARRAGE...", "#92400E", "#FEF3C7"),
-    MachineState.RUNNING: ("DÉMARRÉ", "#065F46", "#D1FAE5"),
-    MachineState.START_FAILED: ("ÉCHEC DÉMARRAGE", "#991B1B", "#FEE2E2"),
-    MachineState.STOPPING: ("ARRÊT EN COURS", "#92400E", "#FEF3C7"),
-    MachineState.STOP_FAILED: ("ÉCHEC ARRÊT", "#991B1B", "#FEE2E2"),
+    MachineState.STOPPED: ("ARRÊTÉ", "neutral"),
+    MachineState.STARTING: ("DÉMARRAGE...", "warn"),
+    MachineState.RUNNING: ("DÉMARRÉ", "success"),
+    MachineState.START_FAILED: ("ÉCHEC DÉMARRAGE", "danger"),
+    MachineState.STOPPING: ("ARRÊT EN COURS", "warn"),
+    MachineState.STOP_FAILED: ("ÉCHEC ARRÊT", "danger"),
 }
 
 
@@ -107,6 +107,10 @@ class ControlView(QWidget):
         hl = QVBoxLayout(hero)
         hl.setContentsMargins(18, 16, 18, 16)
         hl.setSpacing(14)
+        self.lbl_last_err = QLabel("")
+        self.lbl_last_err.setStyleSheet(pill_preset("danger"))
+        self.lbl_last_err.setVisible(False)
+        hl.addWidget(self.lbl_last_err)
 
         top = QHBoxLayout()
         top.setSpacing(10)
@@ -119,13 +123,13 @@ class ControlView(QWidget):
         self.spin_target.setMinimumWidth(88)
 
         self.lbl_state_pill = QLabel("EN ATTENTE")
-        self.lbl_state_pill.setStyleSheet(pill_style("#374151", "#E5E7EB"))
+        self.lbl_state_pill.setStyleSheet(pill_preset("neutral"))
 
         self.lbl_cmd_pill = QLabel("CMD : --")
-        self.lbl_cmd_pill.setStyleSheet(pill_style("#1F2937", "#9CA3AF"))
+        self.lbl_cmd_pill.setStyleSheet(pill_preset("muted"))
 
         self.lbl_rf_pill = QLabel("RF : -- dBm")
-        self.lbl_rf_pill.setStyleSheet(pill_style("#1F2937", "#9CA3AF"))
+        self.lbl_rf_pill.setStyleSheet(pill_preset("muted"))
 
         top.addWidget(lbl_target)
         top.addWidget(self.spin_target)
@@ -192,7 +196,7 @@ class ControlView(QWidget):
         top.setSpacing(10)
         self.lbl_sim_rpm = QLabel("0 RPM", objectName="BigMetric")
         self.lbl_sim_pill = QLabel("ARRÊTÉ")
-        self.lbl_sim_pill.setStyleSheet(pill_style("#374151"))
+        self.lbl_sim_pill.setStyleSheet(pill_preset("neutral"))
         self.lbl_sim_attempts = QLabel("Essais : 0", objectName="Muted")
 
         self.btn_sim_reset = QPushButton("  Réinitialiser")
@@ -218,7 +222,7 @@ class ControlView(QWidget):
         pills_row.setSpacing(8)
         for bit, name, _ in OUTPUT_DEFS:
             p = QLabel(f"{name}: OFF")
-            p.setStyleSheet(pill_style("#1F2937", "#9CA3AF"))
+            p.setStyleSheet(pill_preset("muted"))
             self._sim_out_pills.append((bit, name, p))
             pills_row.addWidget(p)
         pills_row.addStretch()
@@ -347,13 +351,19 @@ class ControlView(QWidget):
     def _on_node_updated(self, node: MeshNodeInfo) -> None:
         if node.mesh_id != self.spin_target.value():
             return
-        text, bg, fg = STATE_VISUALS.get(node.state, ("INCONNU", "#374151", "#E5E7EB"))
-        self.lbl_state_pill.setText(text)
-        self.lbl_state_pill.setStyleSheet(pill_style(bg, fg))
+        if node.last_error_code != 0:
+            self.lbl_last_err.setText(f"Dernier échec (0x{node.last_error_code:04X}) : {node.last_error_text}")
+            self.lbl_last_err.setVisible(True)
+        else:
+            self.lbl_last_err.setVisible(False)
 
-        cmd_bg = "#065F46" if node.cmd_status == CmdStatus.ACKED else ("#991B1B" if node.cmd_status == CmdStatus.NO_ACK else "#1F2937")
+        text, preset = STATE_VISUALS.get(node.state, ("INCONNU", "neutral"))
+        self.lbl_state_pill.setText(text)
+        self.lbl_state_pill.setStyleSheet(pill_preset(preset))
+
+        cmd_preset = "success" if node.cmd_status == CmdStatus.ACKED else ("danger" if node.cmd_status == CmdStatus.NO_ACK else "muted")
         self.lbl_cmd_pill.setText(f"CMD : {node.cmd_status.name}")
-        self.lbl_cmd_pill.setStyleSheet(pill_style(cmd_bg))
+        self.lbl_cmd_pill.setStyleSheet(pill_preset(cmd_preset))
 
         self.lbl_rf_pill.setText(f"RF : {node.rssi_dbm} dBm · {node.snr_db:+d} dB")
         self.lbl_base_rpm.setText("-- RPM" if node.rpm == RPM_UNKNOWN else f"{node.rpm} RPM")
@@ -368,15 +378,15 @@ class ControlView(QWidget):
     def _on_sim_updated(self, status: str, rpm: int, attempts: int, pct: int, outputs: int) -> None:
         self.lbl_sim_rpm.setText(f"{rpm} RPM")
         self.lbl_sim_pill.setText(status)
-        bg = "#065F46" if "DÉMARRÉ" in status else ("#991B1B" if "ÉCHEC" in status else ("#92400E" if "DÉMARRAGE" in status else "#374151"))
-        self.lbl_sim_pill.setStyleSheet(pill_style(bg))
+        preset = "success" if "DÉMARRÉ" in status else ("danger" if "ÉCHEC" in status else ("warn" if "DÉMARRAGE" in status else "neutral"))
+        self.lbl_sim_pill.setStyleSheet(pill_preset(preset))
         self.lbl_sim_attempts.setText(f"Essais : {attempts}")
         self.sim_progress.setValue(pct)
 
         for bit, name, lbl in self._sim_out_pills:
             on = bool(outputs & bit)
             lbl.setText(f"{name}: {'ON' if on else 'OFF'}")
-            lbl.setStyleSheet(pill_style("#065F46" if on else "#1F2937", "#ECFDF5" if on else "#9CA3AF"))
+            lbl.setStyleSheet(pill_preset("success_bright" if on else "muted"))
 
     def _append_feed(self, msg: str) -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")

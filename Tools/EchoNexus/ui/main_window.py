@@ -22,8 +22,9 @@ from core.manager import EchoLinkManager
 from protocols.canopen import BITRATES, INNOMAKER_BACKENDS
 from ui.control_view import ControlView
 from ui.debug_view import DebugView
+from ui.error_log_view import ErrorLogView
 from ui.icons import icon_refresh
-from ui.theme import STYLESHEET
+from ui.theme import STYLESHEET, led_style
 
 
 class MainWindow(QMainWindow):
@@ -110,13 +111,14 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.control_view = ControlView(self.mgr)
         self.debug_view = DebugView(self.mgr)
+        self.error_view = ErrorLogView(self.mgr)
         self.tabs.addTab(self.control_view, "Contrôle")
         self.tabs.addTab(self.debug_view, "Débogage Mesh && CAN")
+        self.tabs.addTab(self.error_view, "Erreurs (0)")
         root.addWidget(self.tabs, stretch=1)
 
     def _set_led(self, connected: bool) -> None:
-        color = "#10B981" if connected else "#EF4444"
-        self.led.setStyleSheet(f"background-color: {color}; border-radius: 5px; border: none;")
+        self.led.setStyleSheet(led_style(connected))
 
     def _connect_signals(self) -> None:
         self.btn_scan.clicked.connect(self._scan)
@@ -125,6 +127,7 @@ class MainWindow(QMainWindow):
         self.spin_node.valueChanged.connect(self._on_can_id_changed)
         self.mgr.bus.connection_changed.connect(self._on_conn_changed)
         self.mgr.toast.connect(lambda m: self.statusBar().showMessage(m, 4500))
+        self.error_view.count_changed.connect(lambda n: self.tabs.setTabText(2, f"Erreurs ({n})"))
 
     def _scan(self) -> None:
         backend = self.cmb_backend.currentText()

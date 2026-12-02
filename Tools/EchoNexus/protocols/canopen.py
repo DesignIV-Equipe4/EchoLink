@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import struct
 import time
+import datetime
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Optional, Tuple
+from protocols.error_codes import DecodedErrCode, decode_err_code
 
 
 RPM_UNKNOWN = 0xFFFF
@@ -66,13 +68,13 @@ RADIO_ERR_LABELS: dict[int, str] = {
 
 
 class CobIdBase(IntEnum):
+    EMCY = 0x080
     TPDO1 = 0x180
     RPDO1 = 0x200
     TPDO2 = 0x280
     RPDO2 = 0x300
     TPDO3 = 0x380
     HEARTBEAT = 0x700
-
 
 class CanCommand(IntEnum):
     START = 0
@@ -192,6 +194,25 @@ class DecodedFrame:
     payload: Optional[Any]
     summary: str
 
+@dataclass
+class EmcyLogPayload:
+    error_code: int
+    source_node_id: int   # 0 = Base, 1..255 = Machine
+    detail_lo: int
+    rtc_epoch: int        # Timestamp RTC assigné par la base (0 si absent)
+    decoded: DecodedErrCode
+
+    @property
+    def source_label(self) -> str:
+        return "BASE" if self.source_node_id == 0 else f"Mesh#{self.source_node_id}"
+
+    @property
+    def rtc_str(self) -> str:
+        if self.rtc_epoch == 0:
+            return "-- (sans RTC)"
+        dt = datetime.datetime.fromtimestamp(self.rtc_epoch, tz=datetime.timezone.utc)
+        return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+
 
 def cob_id(base: CobIdBase, canopen_node_id: int) -> int:
     return int(base) + (canopen_node_id & 0x7F)
@@ -288,5 +309,15 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
 
     if base == CobIdBase.HEARTBEAT and n >= 1:
         return DecodedFrame(now, direction, arb_id, "HB", node_id, data, None, f"Heartbeat Node#{node_id} = 0x{data[0]:02X}")
+
+    if base == CobIdBase.EMCY and n == 8:
+        err_code, src_id, detail_lo, rtc_epoch = struct.unpack("<HBBI", data)
+        dec = decode_err_code(err_code)
+        p = EmcyLogPayload(err_code, src_id, detail_lo, rtc_epoch, dec)
+        summary = (
+            f"EMCY [{dec.severity_name}/{dec.domain_name}] {p.source_label} "
+            f"{dec.module_name}: {dec.description} (0x{err_code:04X}, det=0x{detail_lo:02X})"
+        )
+        return DecodedFrame(now, direction, arb_id, "EMCY", node_id, data, p, summary)
 
     return DecodedFrame(now, direction, arb_id, "RAW", node_id, data, None, data.hex(" ").upper())

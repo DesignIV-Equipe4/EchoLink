@@ -4,7 +4,7 @@ import csv
 import datetime
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -34,7 +34,8 @@ from protocols.canopen import (
     fmt_outputs,
     fmt_sf,
 )
-from ui.theme import pill_style
+from ui.icons import icon_clear, icon_export, icon_pause, icon_play
+from ui.theme import ROW_TINTS, pill_preset
 
 
 MESH_COLS = ["Mesh ID", "État", "CMD", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
@@ -91,14 +92,20 @@ class DebugView(QWidget):
         bar.addStretch()
 
         self.cmb_filter = QComboBox()
-        self.cmb_filter.addItems(["TOUS", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "HB", "RAW"])
+        self.cmb_filter.addItems(["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "HB", "RAW"])
         self.txt_search = QLineEdit()
         self.txt_search.setPlaceholderText("Filtrer (ex: SF7, Mesh#1, 0x181)...")
         self.txt_search.setMaximumWidth(220)
-        self.btn_pause = QPushButton("Pause")
+        self.btn_pause = QPushButton(" Pause")
         self.btn_pause.setCheckable(True)
-        self.btn_clear = QPushButton("Vider")
-        self.btn_csv = QPushButton("CSV")
+        self.btn_pause.setIcon(icon_pause())
+        self.btn_pause.setIconSize(QSize(13, 13))
+        self.btn_clear = QPushButton(" Vider")
+        self.btn_clear.setIcon(icon_clear())
+        self.btn_clear.setIconSize(QSize(13, 13))
+        self.btn_csv = QPushButton(" CSV")
+        self.btn_csv.setIcon(icon_export())
+        self.btn_csv.setIconSize(QSize(13, 13))
 
         for w in [self.cmb_filter, self.txt_search, self.btn_pause, self.btn_clear, self.btn_csv]:
             bar.addWidget(w)
@@ -133,11 +140,11 @@ class DebugView(QWidget):
         hdr = QHBoxLayout()
         hdr.addWidget(QLabel("Poste de base actuel (Local)", objectName="Title"))
         self.lbl_base_role = QLabel("RÔLE : --")
-        self.lbl_base_role.setStyleSheet(pill_style("#1F2937", "#9CA3AF"))
+        self.lbl_base_role.setStyleSheet(pill_preset("neutral"))
         self.lbl_base_radio_err = QLabel("RADIO : --")
-        self.lbl_base_radio_err.setStyleSheet(pill_style("#1F2937", "#9CA3AF"))
+        self.lbl_base_radio_err.setStyleSheet(pill_preset("neutral"))
         self.lbl_base_bus = QLabel("CAN : DÉCONNECTÉ")
-        self.lbl_base_bus.setStyleSheet(pill_style("#374151", "#E5E7EB"))
+        self.lbl_base_bus.setStyleSheet(pill_preset("neutral"))
 
         hdr.addSpacing(8)
         hdr.addWidget(self.lbl_base_role)
@@ -165,8 +172,7 @@ class DebugView(QWidget):
             row_base = (idx // 4) * 2
             col = idx % 4
             grid.addWidget(QLabel(caption, objectName="Muted"), row_base, col)
-            val = QLabel("--")
-            val.setStyleSheet("font-family: 'Consolas', 'JetBrains Mono', monospace; font-weight: 600; color: #F3F4F6;")
+            val = QLabel("--", objectName="MonoValue")
             self._base_fields[key] = val
             grid.addWidget(val, row_base + 1, col)
 
@@ -175,7 +181,7 @@ class DebugView(QWidget):
 
     def _on_conn_changed(self, ok: bool, info: str) -> None:
         self.lbl_base_bus.setText(f"CAN : {info}" if ok else "CAN : DÉCONNECTÉ")
-        self.lbl_base_bus.setStyleSheet(pill_style("#065F46", "#D1FAE5") if ok else pill_style("#374151", "#E5E7EB"))
+        self.lbl_base_bus.setStyleSheet(pill_preset("success" if ok else "neutral"))
         self._on_base_info(self.mgr.base_info)
 
     def _on_base_info(self, b: BaseStationInfo) -> None:
@@ -187,13 +193,11 @@ class DebugView(QWidget):
 
         role_txt = "BASE" if b.is_base else "MACHINE"
         self.lbl_base_role.setText(f"RÔLE : {role_txt}")
-        self.lbl_base_role.setStyleSheet(pill_style("#1D4ED8" if b.is_base else "#374151"))
+        self.lbl_base_role.setStyleSheet(pill_preset("info" if b.is_base else "neutral"))
 
         err_txt = RADIO_ERR_LABELS.get(b.radio_error, f"ERR({b.radio_error})")
         self.lbl_base_radio_err.setText(f"RADIO : {err_txt}")
-        self.lbl_base_radio_err.setStyleSheet(
-            pill_style("#065F46", "#D1FAE5") if b.radio_error == 0 else pill_style("#991B1B", "#FEE2E2")
-        )
+        self.lbl_base_radio_err.setStyleSheet(pill_preset("success" if b.radio_error == 0 else "danger"))
 
         bw_txt = LORA_BW_LABELS.get(b.bw_code, f"BW({b.bw_code})")
         rstate_txt = RADIO_STATE_LABELS.get(b.radio_state, str(b.radio_state))
@@ -249,13 +253,17 @@ class DebugView(QWidget):
             self._append_log_row(f)
 
     def _append_log_row(self, f: DecodedFrame) -> None:
+        if f.service == "EMCY":
+            tint = ROW_TINTS["EMCY"]
+        else:
+            tint = ROW_TINTS["TX"] if f.direction == "TX" else ROW_TINTS["RX"]
+
         if self.tbl_log.rowCount() >= MAX_ROWS:
             self.tbl_log.removeRow(0)
         r = self.tbl_log.rowCount()
         self.tbl_log.insertRow(r)
         ts = datetime.datetime.fromtimestamp(f.timestamp).strftime("%H:%M:%S.%f")[:-3]
         vals = [ts, f.direction, f"0x{f.arb_id:03X}", f.service, f.raw.hex(" ").upper(), f.summary]
-        tint = QColor("#152232") if f.direction == "TX" else QColor("#16231D")
         for c, txt in enumerate(vals):
             item = QTableWidgetItem(txt)
             item.setBackground(tint)
@@ -266,7 +274,8 @@ class DebugView(QWidget):
 
     def _toggle_pause(self, paused: bool) -> None:
         self._paused = paused
-        self.btn_pause.setText("Reprendre" if paused else "Pause")
+        self.btn_pause.setText(" Reprendre" if paused else " Pause")
+        self.btn_pause.setIcon(icon_play("#FFFFFF") if paused else icon_pause())
 
     def _clear_log(self) -> None:
         self._frames.clear()

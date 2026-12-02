@@ -18,6 +18,35 @@ def apply_dark_fusion(app: QApplication) -> None:
     app.setPalette(pal)
 
 
+# Palettes sémantiques pour les badges (bg, fg)
+PILL_PALETTE: dict[str, tuple[str, str]] = {
+    "neutral": ("#374151", "#E5E7EB"),
+    "muted": ("#1F2937", "#9CA3AF"),
+    "info": ("#1D4ED8", "#FFFFFF"),
+    "success": ("#065F46", "#D1FAE5"),
+    "success_bright": ("#065F46", "#ECFDF5"),
+    "warn": ("#92400E", "#FEF3C7"),
+    "danger": ("#991B1B", "#FEE2E2"),
+}
+
+# Teintes de fond pour les lignes de tableaux (Debug & Erreurs)
+ROW_TINTS: dict[str, QColor] = {
+    "TX": QColor("#152232"),
+    "RX": QColor("#16231D"),
+    "EMCY": QColor("#3B1619"),
+    "INFO": QColor("#152232"),
+    "WARN": QColor("#332914"),
+    "ERROR": QColor("#3B1619"),
+    "FATAL": QColor("#4C1116"),
+    "DEFAULT": QColor("#1F2937"),
+}
+
+LED_COLORS: dict[bool, str] = {
+    True: "#10B981",
+    False: "#EF4444",
+}
+
+
 STYLESHEET = """
 QMainWindow {
     background-color: #0F1117;
@@ -49,6 +78,11 @@ QLabel#Title {
 QLabel#Muted {
     color: #9CA3AF;
     font-size: 12px;
+}
+QLabel#MonoValue {
+    font-family: 'Consolas', 'JetBrains Mono', monospace;
+    font-weight: 600;
+    color: #F3F4F6;
 }
 QLabel#BigMetric {
     font-size: 30px;
@@ -90,6 +124,11 @@ QPushButton {
 }
 QPushButton:hover {
     background-color: #282F42;
+}
+QPushButton:checked {
+    background-color: #242B3D;
+    border: 1px solid #3B82F6;
+    color: #FFFFFF;
 }
 QPushButton#IconBtn {
     padding: 0px;
@@ -153,11 +192,11 @@ QPushButton#IoTile:checked {
     border: 1px solid #10B981;
     color: #ECFDF5;
 }
-QPushButton:disabled { 
-    opacity: 0.45; 
-    color: #6B7280; 
-    background-color: #141720; 
-    border: 1px solid #1E2230; 
+QPushButton:disabled {
+    opacity: 0.45;
+    color: #6B7280;
+    background-color: #141720;
+    border: 1px solid #1E2230;
 }
 QProgressBar {
     background-color: #0F1117;
@@ -196,6 +235,15 @@ QTableWidget {
     font-family: 'Consolas', 'JetBrains Mono', monospace;
     font-size: 12px;
 }
+QTableWidget::item:selected {
+    background-color: #2563EB;
+    color: #FFFFFF;
+}
+QTableCornerButton::section {
+    background-color: #12151E;
+    border: none;
+    border-bottom: 1px solid #242938;
+}
 QHeaderView::section {
     background-color: #12151E;
     color: #9CA3AF;
@@ -204,6 +252,56 @@ QHeaderView::section {
     border-bottom: 1px solid #242938;
     font-family: 'Segoe UI', sans-serif;
     font-weight: 600;
+}
+QSplitter::handle {
+    background-color: #242938;
+    height: 3px;
+    margin: 2px 0px;
+    border-radius: 1px;
+}
+QSplitter::handle:hover {
+    background-color: #3B82F6;
+}
+QScrollBar:vertical {
+    background: #0F1117;
+    width: 10px;
+    margin: 0px;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical {
+    background: #2A3042;
+    min-height: 24px;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #3B445E;
+}
+QScrollBar:horizontal {
+    background: #0F1117;
+    height: 10px;
+    margin: 0px;
+    border-radius: 5px;
+}
+QScrollBar::handle:horizontal {
+    background: #2A3042;
+    min-width: 24px;
+    border-radius: 5px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #3B445E;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
+    border: none;
+    background: none;
+}
+QToolTip {
+    background-color: #1F2433;
+    color: #F3F4F6;
+    border: 1px solid #3B445E;
+    border-radius: 5px;
+    padding: 4px 8px;
 }
 QStatusBar {
     background-color: #0F1117;
@@ -218,3 +316,12 @@ def pill_style(bg: str, fg: str = "#FFFFFF") -> str:
         f"background-color: {bg}; color: {fg}; border-radius: 12px; "
         "padding: 4px 12px; font-weight: 600; font-size: 12px;"
     )
+
+
+def pill_preset(variant: str) -> str:
+    bg, fg = PILL_PALETTE.get(variant, PILL_PALETTE["neutral"])
+    return pill_style(bg, fg)
+
+
+def led_style(connected: bool, radius: int = 5) -> str:
+    return f"background-color: {LED_COLORS[connected]}; border-radius: {radius}px; border: none;"

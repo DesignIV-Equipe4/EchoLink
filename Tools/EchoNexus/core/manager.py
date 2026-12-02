@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from PySide6.QtCore import QObject, Signal
 
@@ -15,10 +15,12 @@ from protocols.canopen import (
     LoraDebugPayload,
     MachineState,
     MachineStatePayload,
+    EmcyLogPayload,
     RPM_UNKNOWN,
     encode_rpdo1,
     fmt_outputs,
 )
+from protocols.error_codes import ErrSeverity
 
 
 @dataclass
@@ -35,6 +37,8 @@ class MeshNodeInfo:
     tx_pwr_dbm: int = 0
     tx_dropped: int = 0
     last_seen: float = 0.0
+    last_error_code: int = 0
+    last_error_text: str = ""
 
 
 @dataclass
@@ -61,6 +65,7 @@ class EchoLinkManager(QObject):
     node_updated = Signal(object)
     base_info_updated = Signal(object)
     lora_debug_received = Signal(object, float)
+    emcy_received = Signal(object)          # EmcyLogPayload
     activity_event = Signal(str)
     toast = Signal(str)
 
@@ -71,6 +76,7 @@ class EchoLinkManager(QObject):
         self.local_can_id = 1
         self.nodes: Dict[int, MeshNodeInfo] = {}
         self.base_info = BaseStationInfo()
+        self.error_logs: List[EmcyLogPayload] = []
 
         self.bus.frame_received.connect(self._on_frame)
         self.bus.error_occurred.connect(self.toast.emit)
@@ -127,6 +133,9 @@ class EchoLinkManager(QObject):
             node.rssi_dbm = p.rssi_dbm
             node.snr_db = p.snr_db
             node.last_seen = frame.timestamp
+            if node.state in (MachineState.RUNNING, MachineState.STOPPED):
+                node.last_error_code = 0
+                node.last_error_text = ""
             self.node_updated.emit(node)
             self.activity_event.emit(frame.summary)
 
@@ -158,5 +167,25 @@ class EchoLinkManager(QObject):
             b.active_machines = p.active_machines
             b.tx_dropped = p.tx_dropped
             b.last_seen = frame.timestamp
+
+        elif isinstance(p, EmcyLogPayload):
+            self.error_logs.append(p)
+            if len(self.error_logs) > 1000:
+                self.error_logs.pop(0)
+
+            if p.source_node_id != 0:
+                node = self._get_node(p.source_node_id)
+                node.last_error_code = p.error_code
+                node.last_error_text = f"[{p.decoded.module_name}] {p.decoded.description}"
+                node.last_seen = frame.timestamp
+                self.node_updated.emit(node)
+
+            self.emcy_received.emit(p)
+            self.activity_event.emit(
+                f"ERREUR {p.source_label} [{p.decoded.domain_name}/{p.decoded.module_name}] : "
+                f"{p.decoded.description} (det=0x{p.detail_lo:02X})"
+            )
+            if p.decoded.severity_id >= ErrSeverity.ERROR:
+                self.toast.emit(f"{p.source_label} — {p.decoded.description}")
 
         self.base_info_updated.emit(self.base_info)
