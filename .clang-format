@@ -1,0 +1,3 @@
+# CubeMX and hand-written code here is not clang-formatted: keep diffs small
+DisableFormat: true
+SortIncludes: Never
