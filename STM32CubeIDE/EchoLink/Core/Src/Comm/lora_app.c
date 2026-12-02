@@ -10,6 +10,7 @@
 #include "../LoraComm/utils.h"
 #include "Drivers/radio.h"
 #include "FreeRTOS.h"
+#include "Systems/bms_monitor.h"
 #include "Systems/error_log.h"
 #include "cmsis_os2.h"
 #include "main.h"
@@ -97,6 +98,9 @@ static void log_frame(const uint8_t *buf, size_t len) {
            (unsigned long)r->ack_id, (unsigned int)r->state,
            (unsigned int)r->rpm, (unsigned int)r->error_code,
            (unsigned int)r->error_detail);
+    // 0.1 V and 0.1 A, soc 255 = unknown
+    printf(" soc=%u dV=%u dA=%d", (unsigned int)r->battery.soc,
+           (unsigned int)r->battery.voltage, (int)r->battery.current);
   }
   printf("\r\n");
 }
@@ -181,6 +185,8 @@ void fw_key_off(void) {
 // TODO: replace with reading from J1939 on CAN1
 // TODO: unknown on long time no J1939, save for non-block reading otherwise
 uint16_t fw_engine_rpm(void) { return RPM_UNKNOWN; }
+
+BatteryInfo fw_battery(void) { return BmsMonitor_GetBattery(); }
 
 // TODO: confirm active level
 void fw_horn(int on) {

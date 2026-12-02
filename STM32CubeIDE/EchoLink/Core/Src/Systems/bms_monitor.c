@@ -13,6 +13,37 @@
 static StaticTask_t bms_task_cb;
 static uint64_t bms_task_stack[256]; // 2 KB, uint64_t for 8-byte alignment
 
+// written by bmsTask, read by loraTask
+static BatteryInfo battery = {.soc = BATTERY_SOC_UNKNOWN};
+
+static void set_battery(BatteryInfo b) {
+  taskENTER_CRITICAL();
+  battery = b;
+  taskEXIT_CRITICAL();
+}
+
+BatteryInfo BmsMonitor_GetBattery(void) {
+  taskENTER_CRITICAL();
+  BatteryInfo b = battery;
+  taskEXIT_CRITICAL();
+  return b;
+}
+
+// rounds to nearest (signed), clamped to [min, max]
+static int32_t to_int_clamped(float value, int32_t min, int32_t max) {
+  int32_t v = (int32_t)(value + (value < 0.0f ? -0.5f : 0.5f));
+  return v < min ? min : (v > max ? max : v);
+}
+
+static BatteryInfo read_battery(const bms_data_t *d) {
+  return (BatteryInfo){
+      .soc = (uint8_t)to_int_clamped(d->soc_percent, 0, 100),
+      .voltage =
+          (uint16_t)to_int_clamped(d->cumulative_voltage_v * 10.0f, 0, UINT16_MAX),
+      .current = (int16_t)to_int_clamped(d->current_a * 10.0f, INT16_MIN, INT16_MAX),
+  };
+}
+
 static void bms_task(void *argument) {
   bms_t *bms = argument;
   err_code_t reported = ERR_NONE;
@@ -20,7 +51,7 @@ static void bms_task(void *argument) {
   uint8_t fails = 0U;
 
   for (;;) {
-    // these getters don't log, so only changes reach the error log
+    // no logs, so only changes in log
     bms_error_t err = BMS_GetFailureStatus(bms);
     if (err == BMS_OK) {
       err = BMS_GetSocVoltageCurrent(bms);
@@ -31,6 +62,7 @@ static void bms_task(void *argument) {
     uint16_t detail = reported_detail;
     if (err == BMS_OK) {
       const uint8_t fault = bms->data.faults.fault_code;
+      set_battery(read_battery(&bms->data));
       fails = 0U;
       code = ERR_NONE;
       detail = 0U;
@@ -43,6 +75,7 @@ static void bms_task(void *argument) {
     } else if (fails < BMS_MAX_FAILS) {
       fails++;
       if (fails == BMS_MAX_FAILS) {
+        set_battery((BatteryInfo){.soc = BATTERY_SOC_UNKNOWN});
         code = ERR_FROM_BMS_HW(err);
         detail = 0U;
       }
@@ -50,7 +83,8 @@ static void bms_task(void *argument) {
 
     if ((code != reported) || (detail != reported_detail)) {
       if (code != ERR_NONE) {
-        ErrLog_PushLocal(code, 0U, detail); // sink reports it over LoRa
+        // sinked to lora
+        ErrLog_PushLocal(code, 0U, detail);
         reported = code;
         reported_detail = detail;
       } else if (LoraApp_ClearError(ERR_MOD_BMS)) {
