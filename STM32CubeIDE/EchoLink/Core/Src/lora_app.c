@@ -87,10 +87,10 @@ uint32_t fw_machine_id(void) {
   return id != BASE_ID ? id : 1;
 }
 
-// MOD_OPT strap: high = machine, low = base station
+// MOD_OPT strap: high = base station, low = machine
 // TODO: confirm
 int fw_is_base_station(void) {
-  return HAL_GPIO_ReadPin(MOD_OPT_GPIO_Port, MOD_OPT_Pin) == GPIO_PIN_RESET;
+  return HAL_GPIO_ReadPin(MOD_OPT_GPIO_Port, MOD_OPT_Pin) == GPIO_PIN_SET;
 }
 
 // tick rate is 1000 Hz (freertos' configTICK_RATE_HZ)
