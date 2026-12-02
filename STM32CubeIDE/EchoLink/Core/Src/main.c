@@ -227,7 +227,10 @@ int main(void)
   uint32_t local_id = is_base ? BASE_ID : fw_machine_id();
 
   if(is_base) {
+      printf("[INFO] starting as base (id: %lu)\n", (unsigned long)local_id);
       BaseRtc_Init();
+  } else {
+      printf("[INFO] starting as machine (id: %lu)\n", (unsigned long)local_id);
   }
 
   err_log_rtc_fn_t rtc_fn = is_base ? BaseRtc_GetEpoch : NULL;

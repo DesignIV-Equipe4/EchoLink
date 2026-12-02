@@ -4,7 +4,10 @@
 
 #include "Comm/lora_app.h"
 
+#include <stdio.h>
+
 #include "../LoraComm/platform_fw.h"
+#include "../LoraComm/utils.h"
 #include "Drivers/radio.h"
 #include "FreeRTOS.h"
 #include "Systems/error_log.h"
@@ -19,7 +22,8 @@ extern CRC_HandleTypeDef hcrc;
 extern radio_t radio_dev;
 extern const radio_lora_config_t radio_cfg_dev;
 
-#define LOOP_PERIOD_MS 10U // node_tick rate and DIO1 polling period
+#define LOOP_PERIOD_MS 10U
+#define TELEMETRY_PERIOD_MS 30000U
 
 #define STARTER_PORT PWR_IO1_GPIO_Port
 #define STARTER_PIN PWR_IO1_Pin
@@ -34,7 +38,7 @@ extern const radio_lora_config_t radio_cfg_dev;
 static const NodeConfig node_cfg = {
     .default_ttl = 8,
     .forward_jitter_ms = 500,
-    .telemetry_period_ms = 30000,
+    .telemetry_period_ms = TELEMETRY_PERIOD_MS,
     .ack_timeout_ms = 5000,
     .running_rpm = 500,
     .horn_pulse_ms = 200,
@@ -72,15 +76,46 @@ static osMessageQueueId_t cmd_queue;
 static StaticTask_t lora_task_cb;
 static uint64_t lora_task_stack[256]; // 2 KB, uint64_t for 8-byte alignment
 
-// radio callback
-static void on_rx_done(const uint8_t *payload, uint8_t size, int8_t rssi,
-                       int8_t snr) {
-  (void)rssi;
-  (void)snr;
-  platform_fw_rx_isr(payload, size);
+// DEBUG only: frame as seen on the radio
+static void log_frame(const uint8_t *buf, size_t len) {
+  Packet p;
+  size_t body = len - PACKET_CRC_SIZE;
+  size_t off = body;
+  uint32_t crc;
+  if (len < PACKET_CRC_SIZE || !read_u32_le(buf, len, &off, &crc) ||
+      crc != fw_crc32(buf, body) || !packet_decode(buf, body, &p)) {
+    printf(" len=%u invalid\r\n", (unsigned int)len);
+    return;
+  }
+  printf(" len=%u src=%lu dst=%lu id=%lu ttl=%u kind=%u", (unsigned int)len,
+         (unsigned long)p.header.source, (unsigned long)p.header.dest,
+         (unsigned long)p.header.id, (unsigned int)p.header.ttl,
+         (unsigned int)p.payload.kind);
+  if (p.payload.kind == PAYLOAD_REPORT) {
+    const ReportPayload *r = &p.payload.value.report;
+    printf(" ack=%lu state=%u rpm=%u err=0x%04X det=0x%04X",
+           (unsigned long)r->ack_id, (unsigned int)r->state,
+           (unsigned int)r->rpm, (unsigned int)r->error_code,
+           (unsigned int)r->error_detail);
+  }
+  printf("\r\n");
 }
 
-static const radio_events_t radio_events = {.rx_done = on_rx_done};
+// radio callbacks, called from loraTask by Radio_IrqProcess
+static void on_rx_done(const uint8_t *payload, uint8_t size, int8_t rssi,
+                       int8_t snr) {
+  platform_fw_rx_isr(payload, size);
+  printf("[RX] up=%lu rssi=%d snr=%d", (unsigned long)fw_millis(), (int)rssi,
+         (int)snr);
+  log_frame(payload, size);
+}
+
+static void on_tx_done(void) {
+  printf("[TX] up=%lu done\r\n", (unsigned long)fw_millis());
+}
+
+static const radio_events_t radio_events = {.tx_done = on_tx_done,
+                                            .rx_done = on_rx_done};
 
 //
 // lora-comm hooks
@@ -115,7 +150,12 @@ int fw_radio_send(const uint8_t *buf, size_t len) {
     return 0;
   }
   // interrupts RX; the task loop restarts it once TX is done
-  return Radio_Send(&radio_dev, buf, (uint8_t)len) == RADIO_OK;
+  if (Radio_Send(&radio_dev, buf, (uint8_t)len) != RADIO_OK) {
+    return 0;
+  }
+  printf("[TX] up=%lu start", (unsigned long)fw_millis());
+  log_frame(buf, len);
+  return 1;
 }
 
 uint32_t fw_crc32(const uint8_t *buf, size_t len) {
@@ -182,6 +222,24 @@ static void check_mesh_errors(void) {
   }
 }
 
+// base: logs each machine the first time it is heard
+static void check_new_machines(void) {
+  // same index as machines
+  static uint8_t known[LORA_MAX_MACHINES];
+
+  for (size_t i = 0; i < node.machine_count; i++) {
+    const MachineEntry *e = &node.machines[i];
+    // last_seen_ms == 0: command sent, but never heard
+    if (!known[i] && e->last_seen_ms != 0) {
+      known[i] = 1;
+      printf("[INFO] up=%lu new machine id=%lu state=%u (%u/%u)\r\n",
+             (unsigned long)fw_millis(), (unsigned long)e->id,
+             (unsigned int)e->state, (unsigned int)(i + 1),
+             (unsigned int)LORA_MAX_MACHINES);
+    }
+  }
+}
+
 // machine: ErrLog_Push* sink helper, only latest reported
 static void forward_error(const err_log_entry_t *entry) {
   LoraApp_SetError(entry->code, entry->detail);
@@ -221,6 +279,7 @@ static void lora_task(void *argument) {
     }
     platform_fw_poll(&node);
     check_mesh_errors();
+    check_new_machines();
   }
 }
 
