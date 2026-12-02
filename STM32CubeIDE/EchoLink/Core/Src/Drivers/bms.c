@@ -142,7 +142,8 @@ bms_error_t BMS_Init(bms_t *bms) {
 		return BMS_ERR_NULL_PTR;
 	}
 
-    memset(bms, 0, sizeof(bms_t));
+    // keep huart
+    memset(&bms->data, 0, sizeof(bms->data));
     bms->host_addr  = BMS_HOST_ADDR;
     bms->timeout_ms = BMS_UART_TIMEOUT_MS;
 

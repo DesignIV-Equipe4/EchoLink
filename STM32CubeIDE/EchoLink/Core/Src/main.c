@@ -27,6 +27,7 @@
 #include "Drivers/radio.h"
 #include "Drivers/bms.h"
 #include "Systems/base_rtc.h"
+#include "Systems/bms_monitor.h"
 #include "Systems/error_log.h"
 #include "Comm/lora_app.h"
 #include "../LoraComm/platform_fw.h"
@@ -275,6 +276,9 @@ int main(void)
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
   LoraApp_Start();
+  if (!is_base) {
+    BmsMonitor_Start(&bms_dev); // only machines have a BMS
+  }
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
