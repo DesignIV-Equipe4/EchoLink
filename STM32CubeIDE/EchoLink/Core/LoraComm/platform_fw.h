@@ -19,6 +19,9 @@ void fw_key_off(void);                             //
 uint16_t fw_engine_rpm(void); // RPM_UNKNOWN if no recent reading
 void fw_horn(int on);         // horn relay gpio
 void fw_beacon(int on);       // rotating light relay gpio
+// machine's reported error changed, code 0 = cleared
+void fw_on_error(uint32_t node_id, uint32_t ack_id, uint16_t code,
+                 uint16_t detail);
 
 // provided by library
 

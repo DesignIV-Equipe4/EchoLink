@@ -102,4 +102,7 @@ void node_on_receive(Node *node, const uint8_t *buf, size_t len);
 void node_tick(Node *node);
 // base only; kind is PAYLOAD_START or PAYLOAD_STOP. returns 0 if not sent
 int node_send_command(Node *node, uint32_t machine_id, PayloadKind kind);
+// code 0 clears error;
+// sends a report once when the error changes;
+void node_set_error(Node *node, uint16_t code, uint16_t detail);
 const MachineEntry *node_find_machine(const Node *node, uint32_t machine_id);

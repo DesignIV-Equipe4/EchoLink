@@ -34,11 +34,11 @@ typedef enum {
 } MachineState;
 
 typedef struct {
-  uint32_t ack_id; 			// request id when response, unsolicited = 0
-  uint8_t state;   			// MachineState
-  uint16_t rpm;    			// RPM_UNKNOWN when no recent reading
-  uint16_t error_code;		// ERR_NONE when no linked error or no fail
-  uint16_t error_detail;	// Depend on linked error if exists
+  uint32_t ack_id;       // request id when response, unsolicited = 0
+  uint8_t state;         // MachineState
+  uint16_t rpm;          // RPM_UNKNOWN when no recent reading
+  uint16_t error_code;   // ERR_NONE when no linked error or no fail
+  uint16_t error_detail; // Depend on linked error if exists
 } ReportPayload;
 
 // no recent reading

@@ -87,8 +87,7 @@ uint32_t fw_machine_id(void) {
   return id != BASE_ID ? id : 1;
 }
 
-// MOD_OPT strap: high = base station, low = machine
-// TODO: confirm
+// MOD_OPT strap: high = base station, low = machine (unsoldered by default)
 int fw_is_base_station(void) {
   return HAL_GPIO_ReadPin(MOD_OPT_GPIO_Port, MOD_OPT_Pin) == GPIO_PIN_SET;
 }

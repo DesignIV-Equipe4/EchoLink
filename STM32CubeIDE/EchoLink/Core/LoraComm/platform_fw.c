@@ -46,6 +46,11 @@ static void beacon(void *ctx, int on) {
   (void)ctx;
   fw_beacon(on);
 }
+static void on_error(void *ctx, uint32_t node_id, uint32_t ack_id,
+                     uint16_t code, uint16_t detail) {
+  (void)ctx;
+  fw_on_error(node_id, ack_id, code, detail);
+}
 
 Platform platform_fw(void) {
   return (Platform){
@@ -61,6 +66,7 @@ Platform platform_fw(void) {
       .engine_rpm = engine_rpm,
       .horn = horn,
       .beacon = beacon,
+      .on_error = on_error,
   };
 }
 

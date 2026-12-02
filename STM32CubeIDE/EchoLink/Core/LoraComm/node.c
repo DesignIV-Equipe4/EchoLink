@@ -100,7 +100,11 @@ static uint32_t send_packet(Node *n, uint32_t dest, PayloadKind kind,
 
 static void send_report(Node *n, uint32_t ack_id) {
   PayloadValue v = {
-      .report = {.ack_id = ack_id, .state = (uint8_t)n->state, .rpm = rpm(n)},
+      .report = {.ack_id = ack_id,
+                 .state = (uint8_t)n->state,
+                 .rpm = rpm(n),
+                 .error_code = n->last_error,
+                 .error_detail = n->last_error_detail},
   };
   send_packet(n, BASE_ID, PAYLOAD_REPORT, v);
   n->last_report_ms = now(n);
@@ -317,6 +321,16 @@ static void base_handle(Node *n, const Packet *p) {
   e->state = r->state;
   e->rpm = r->rpm;
   e->last_seen_ms = now(n);
+  // only on change: error stays until cleared
+  if (r->error_code != e->last_error ||
+      r->error_detail != e->last_error_detail) {
+    e->last_error = r->error_code;
+    e->last_error_detail = r->error_detail;
+    if (n->pf.on_error) {
+      n->pf.on_error(n->pf.ctx, e->id, r->ack_id, r->error_code,
+                     r->error_detail);
+    }
+  }
   if (r->ack_id != 0 && e->cmd != CMD_NONE && r->ack_id == e->cmd_id) {
     e->cmd = CMD_ACKED;
   }
@@ -421,6 +435,20 @@ int node_send_command(Node *n, uint32_t machine_id, PayloadKind kind) {
   e->cmd_id = id;
   e->cmd_sent_ms = now(n);
   return 1;
+}
+
+void node_set_error(Node *n, uint16_t code, uint16_t detail) {
+  // only machine sends via a report over lora
+  if (n->role != ROLE_MACHINE) {
+    return;
+  }
+  // do not repeat
+  if (code == n->last_error && detail == n->last_error_detail) {
+    return;
+  }
+  n->last_error = code;
+  n->last_error_detail = detail;
+  send_report(n, 0);
 }
 
 const MachineEntry *node_find_machine(const Node *n, uint32_t machine_id) {

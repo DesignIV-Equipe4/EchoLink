@@ -20,5 +20,6 @@ typedef struct {
   uint16_t (*engine_rpm)(void *ctx); // 0 = not turning, RPM_UNKNOWN = stale
   void (*horn)(void *ctx, int on);
   void (*beacon)(void *ctx, int on); // rotating light
-  void (*on_error)(void *ctx, uint32_t node_id, uint32_t ack_id, uint16_t code, uint16_t detail); // error context
+  void (*on_error)(void *ctx, uint32_t node_id, uint32_t ack_id, uint16_t code,
+                   uint16_t detail); // error context, code 0 => cleared
 } Platform;

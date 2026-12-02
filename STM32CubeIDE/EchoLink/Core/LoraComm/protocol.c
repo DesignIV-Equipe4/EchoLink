@@ -64,8 +64,8 @@ int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet) {
     if (!read_u32_le(buffer, buf_len, &offset, &r->ack_id) ||
         !read_u8(buffer, buf_len, &offset, &r->state) ||
         !read_u16_le(buffer, buf_len, &offset, &r->rpm) ||
-		!read_u16_le(buffer, buf_len, &offset, &r->error_code) ||
-		!read_u16_le(buffer, buf_len, &offset, &r->error_detail)) {
+        !read_u16_le(buffer, buf_len, &offset, &r->error_code) ||
+        !read_u16_le(buffer, buf_len, &offset, &r->error_detail)) {
       return 0;
     }
     if (r->state >= MACHINE_STATE_COUNT) {
