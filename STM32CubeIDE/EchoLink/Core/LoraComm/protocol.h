@@ -5,7 +5,7 @@
 
 // sizes: header = source + dest + id + ttl, kind, report, crc32
 #define PACKET_HEADER_SIZE 13
-#define PACKET_REPORT_SIZE 11
+#define PACKET_REPORT_SIZE 16
 #define PACKET_CRC_SIZE 4
 #define PACKET_MAX_SIZE                                                        \
   (PACKET_HEADER_SIZE + 1 + PACKET_REPORT_SIZE + PACKET_CRC_SIZE)
@@ -33,12 +33,21 @@ typedef enum {
   MACHINE_STATE_COUNT,
 } MachineState;
 
+#define BATTERY_SOC_UNKNOWN 0xFF
+
+typedef struct {
+  uint8_t soc;      // charge in %, BATTERY_SOC_UNKNOWN when no recent reading
+  uint16_t voltage; // 0.1 V
+  int16_t current;  // 0.1 A, signed
+} BatteryInfo;
+
 typedef struct {
   uint32_t ack_id;       // request id when response, unsolicited = 0
   uint8_t state;         // MachineState
   uint16_t rpm;          // RPM_UNKNOWN when no recent reading
   uint16_t error_code;   // ERR_NONE when no linked error or no fail
   uint16_t error_detail; // Depend on linked error if exists
+  BatteryInfo battery;
 } ReportPayload;
 
 // no recent reading

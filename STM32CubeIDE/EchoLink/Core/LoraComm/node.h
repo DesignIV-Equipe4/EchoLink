@@ -51,6 +51,7 @@ typedef struct {
   uint32_t cmd_sent_ms;
   uint16_t last_error;
   uint16_t last_error_detail;
+  BatteryInfo battery; // last reported
 } MachineEntry;
 
 typedef struct {

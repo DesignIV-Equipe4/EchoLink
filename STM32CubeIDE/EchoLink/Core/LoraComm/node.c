@@ -104,7 +104,8 @@ static void send_report(Node *n, uint32_t ack_id) {
                  .state = (uint8_t)n->state,
                  .rpm = rpm(n),
                  .error_code = n->last_error,
-                 .error_detail = n->last_error_detail},
+                 .error_detail = n->last_error_detail,
+                 .battery = n->pf.battery(n->pf.ctx)},
   };
   send_packet(n, BASE_ID, PAYLOAD_REPORT, v);
   n->last_report_ms = now(n);
@@ -304,7 +305,7 @@ static MachineEntry *find_or_add(Node *n, uint32_t id) {
     return NULL;
   }
   MachineEntry *e = &n->machines[n->machine_count++];
-  *e = (MachineEntry){.id = id};
+  *e = (MachineEntry){.id = id, .battery.soc = BATTERY_SOC_UNKNOWN};
   return e;
 }
 
@@ -320,6 +321,7 @@ static void base_handle(Node *n, const Packet *p) {
   const ReportPayload *r = &p->payload.value.report;
   e->state = r->state;
   e->rpm = r->rpm;
+  e->battery = r->battery;
   e->last_seen_ms = now(n);
   // only on change: error stays until cleared
   if (r->error_code != e->last_error ||

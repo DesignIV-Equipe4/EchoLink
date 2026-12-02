@@ -17,6 +17,7 @@ void fw_key_start(void);                           //
 void fw_key_on(void);                              //
 void fw_key_off(void);                             //
 uint16_t fw_engine_rpm(void); // RPM_UNKNOWN if no recent reading
+BatteryInfo fw_battery(void); // soc BATTERY_SOC_UNKNOWN if no recent reading
 void fw_horn(int on);         // horn relay gpio
 void fw_beacon(int on);       // rotating light relay gpio
 // machine's reported error changed, code 0 = cleared

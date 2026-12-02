@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "protocol.h"
+
 // Everything the node logic needs from the outside world.
 // NOTE: assumed it is ok for relays to be repeatedly assigned the same value
 typedef struct {
@@ -18,6 +20,7 @@ typedef struct {
   void (*key_on)(void *ctx);         // starter released, ignition on
   void (*key_off)(void *ctx);        // ignition off
   uint16_t (*engine_rpm)(void *ctx); // 0 = not turning, RPM_UNKNOWN = stale
+  BatteryInfo (*battery)(void *ctx); // non-blocking, last known reading
   void (*horn)(void *ctx, int on);
   void (*beacon)(void *ctx, int on); // rotating light
   void (*on_error)(void *ctx, uint32_t node_id, uint32_t ack_id, uint16_t code,

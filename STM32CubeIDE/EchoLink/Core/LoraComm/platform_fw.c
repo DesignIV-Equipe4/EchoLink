@@ -38,6 +38,10 @@ static uint16_t engine_rpm(void *ctx) {
   (void)ctx;
   return fw_engine_rpm();
 }
+static BatteryInfo battery(void *ctx) {
+  (void)ctx;
+  return fw_battery();
+}
 static void horn(void *ctx, int on) {
   (void)ctx;
   fw_horn(on);
@@ -64,6 +68,7 @@ Platform platform_fw(void) {
       .key_on = key_on,
       .key_off = key_off,
       .engine_rpm = engine_rpm,
+      .battery = battery,
       .horn = horn,
       .beacon = beacon,
       .on_error = on_error,

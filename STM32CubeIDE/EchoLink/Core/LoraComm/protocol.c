@@ -29,6 +29,10 @@ size_t packet_encode(const Packet *packet, uint8_t *buffer, size_t capacity) {
     write_u16_le(buffer, &offset, packet->payload.value.report.rpm);
     write_u16_le(buffer, &offset, packet->payload.value.report.error_code);
     write_u16_le(buffer, &offset, packet->payload.value.report.error_detail);
+    write_u8(buffer, &offset, packet->payload.value.report.battery.soc);
+    write_u16_le(buffer, &offset, packet->payload.value.report.battery.voltage);
+    write_u16_le(buffer, &offset,
+                 (uint16_t)packet->payload.value.report.battery.current);
     break;
   default:
     return 0;
@@ -61,13 +65,18 @@ int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet) {
     break;
   case PAYLOAD_REPORT: {
     ReportPayload *r = &packet->payload.value.report;
+    uint16_t current;
     if (!read_u32_le(buffer, buf_len, &offset, &r->ack_id) ||
         !read_u8(buffer, buf_len, &offset, &r->state) ||
         !read_u16_le(buffer, buf_len, &offset, &r->rpm) ||
         !read_u16_le(buffer, buf_len, &offset, &r->error_code) ||
-        !read_u16_le(buffer, buf_len, &offset, &r->error_detail)) {
+        !read_u16_le(buffer, buf_len, &offset, &r->error_detail) ||
+        !read_u8(buffer, buf_len, &offset, &r->battery.soc) ||
+        !read_u16_le(buffer, buf_len, &offset, &r->battery.voltage) ||
+        !read_u16_le(buffer, buf_len, &offset, &current)) {
       return 0;
     }
+    r->battery.current = (int16_t)current;
     if (r->state >= MACHINE_STATE_COUNT) {
       return 0;
     }
