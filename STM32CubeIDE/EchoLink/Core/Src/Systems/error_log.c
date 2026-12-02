@@ -20,11 +20,11 @@ static err_log_rtc_fn_t rtc_fnc = NULL;
 static err_log_sink_fn_t sink_fn = NULL;
 
 
-void ErrLog_Init(bool is_base, uint32_t local_node_id, err_log_rtc_fn_t rtc_fn) {
+void ErrLog_Init(bool is_base_p, uint32_t local_node_id, err_log_rtc_fn_t rtc_fn) {
     memset(ring, 0, sizeof(ring));
     head     = 0U;
     count    = 0U;
-    is_base  = is_base;
+    is_base  = is_base_p;
     local_id = local_node_id;
     rtc_fnc   = is_base ? rtc_fn : NULL;
 }

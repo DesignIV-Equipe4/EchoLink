@@ -29,6 +29,7 @@
 #include "Systems/base_rtc.h"
 #include "Systems/error_log.h"
 #include "Comm/lora_app.h"
+#include "../LoraComm/platform_fw.h"
 #include <string.h>
 #include <stdio.h>
 /* USER CODE END Includes */
@@ -222,19 +223,24 @@ int main(void)
   MX_RNG_Init();
   /* USER CODE BEGIN 2 */
 
-  // radio init and RX are done by loraTask (lora_app.c)
-  // TODO: need to be move of lora_app.c either
-  bool is_base = (HAL_GPIO_ReadPin(MOD_OPT_GPIO_Port, MOD_OPT_Pin) == GPIO_PIN_SET);
-  uint32_t local_id = is_base ? 0U : fw_machine_id();
+  bool is_base = fw_is_base_station();
+  uint32_t local_id = is_base ? BASE_ID : fw_machine_id();
 
   if(is_base) {
       BaseRtc_Init();
   }
 
-  ErrLog_Init(is_base, local_id, is_base ? BaseRtc_GetEpoch : NULL);
+  err_log_rtc_fn_t rtc_fn = is_base ? BaseRtc_GetEpoch : NULL;
+  ErrLog_Init(is_base, local_id, rtc_fn);
 
   ISOW1044_Init(&isow1044_dev);
   BMS_Init(&bms_dev);
+
+  // radio init + config
+  // TODO: check if we want radio_dev and radio_cfg_dev to be in lora_app?
+  if (!LoraApp_Init()) {
+    Error_Handler();
+  }
 
   HAL_LPTIM_PWM_Start(&hlptim2, 47999, 16000); // 1s on - 0.5s off
 

@@ -1,17 +1,17 @@
 /*
- * LoraComm -- EchoLink glue
+ * LoraComm -- EchoLink + LoraComm glue
  */
 
 #include "Comm/lora_app.h"
 
+#include "../LoraComm/platform_fw.h"
 #include "Drivers/radio.h"
 #include "FreeRTOS.h"
+#include "Systems/error_log.h"
 #include "cmsis_os2.h"
 #include "main.h"
 #include "queue.h"
 #include "task.h"
-// relative: Core/LoraComm is not on the .cproject include path
-#include "../LoraComm/platform_fw.h"
 
 extern RNG_HandleTypeDef hrng;
 extern CRC_HandleTypeDef hcrc;
@@ -53,9 +53,15 @@ static Node node; // large = off the stack
 // task + queue
 //
 
+// not PayloadKind: for errors in LoraCmd
+#define CMD_SET_ERROR 0xFFU
+#define CMD_CLEAR_ERROR 0xFEU
+
 typedef struct {
   uint32_t machine_id;
-  uint8_t kind; // PAYLOAD_START or PAYLOAD_STOP
+  uint8_t kind; // PAYLOAD_START, PAYLOAD_STOP, CMD_SET_ERROR, CMD_CLEAR_ERROR
+  uint16_t err_code;   // SET: err_code_t, CLEAR: err_module_t
+  uint16_t err_detail; // SET only
 } LoraCmd;
 
 #define CMD_QUEUE_LEN 4U
@@ -147,15 +153,47 @@ void fw_beacon(int on) {
                     on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
+// base: called when a machine's error state changes
+void fw_on_error(uint32_t node_id, uint32_t ack_id, uint16_t code,
+                 uint16_t detail) {
+  ErrLog_PushRemote(node_id, ack_id, code, detail);
+}
+
+// lora-comm only counts failures, logs each new one
+// to be run on every tick
+static void check_mesh_errors(void) {
+  static uint32_t tx_dropped, machines_dropped;
+  static CmdStatus cmd[LORA_MAX_MACHINES];
+
+  if (node.tx_dropped != tx_dropped) {
+    tx_dropped = node.tx_dropped;
+    ErrLog_PushLocal(ERR_MESH_TX_QUEUE_FULL, 0, (uint16_t)tx_dropped);
+  }
+  if (node.machines_dropped != machines_dropped) {
+    machines_dropped = node.machines_dropped;
+    ErrLog_PushLocal(ERR_MESH_TABLE_FULL, 0, (uint16_t)machines_dropped);
+  }
+  for (size_t i = 0; i < node.machine_count; i++) {
+    const MachineEntry *e = &node.machines[i];
+    if (e->cmd == CMD_NO_ACK && cmd[i] != CMD_NO_ACK) {
+      ErrLog_PushRemote(e->id, e->cmd_id, ERR_MESH_ACK_TIMEOUT, 0);
+    }
+    cmd[i] = e->cmd;
+  }
+}
+
+// machine: ErrLog_Push* sink helper, only latest reported
+static void forward_error(const err_log_entry_t *entry) {
+  LoraApp_SetError(entry->code, entry->detail);
+}
+
 //
 // task
 //
 
 static void lora_task(void *argument) {
   (void)argument;
-  if (Radio_Init(&radio_dev, &radio_events) != RADIO_OK ||
-      Radio_ConfigureLora(&radio_dev, &radio_cfg_dev) != RADIO_OK ||
-      !node_init_fw(&node, &node_cfg)) { // 0 = machine id is BASE_ID
+  if (!node_init_fw(&node, &node_cfg)) { // 0 = machine id is BASE_ID
     Error_Handler();
   }
 
@@ -163,7 +201,16 @@ static void lora_task(void *argument) {
     // wakes on command, or ticks LOOP_PERIOD_MS
     LoraCmd cmd;
     if (osMessageQueueGet(cmd_queue, &cmd, NULL, LOOP_PERIOD_MS) == osOK) {
-      node_send_command(&node, cmd.machine_id, (PayloadKind)cmd.kind);
+      if (cmd.kind == CMD_SET_ERROR) {
+        node_set_error(&node, cmd.err_code, cmd.err_detail);
+      } else if (cmd.kind == CMD_CLEAR_ERROR) {
+        if (node.last_error != ERR_NONE &&
+            ERR_GET_MOD(node.last_error) == cmd.err_code) {
+          node_set_error(&node, ERR_NONE, 0);
+        }
+      } else {
+        node_send_command(&node, cmd.machine_id, (PayloadKind)cmd.kind);
+      }
     }
     // right now: EXTI2 flags IRQ, then handled here
     // rx_done (here) -> platform_fw_rx_isr (lora-comm)
@@ -173,7 +220,13 @@ static void lora_task(void *argument) {
       Radio_Receive(&radio_dev, 0, true);
     }
     platform_fw_poll(&node);
+    check_mesh_errors();
   }
+}
+
+int LoraApp_Init(void) {
+  return Radio_Init(&radio_dev, &radio_events) == RADIO_OK &&
+         Radio_ConfigureLora(&radio_dev, &radio_cfg_dev) == RADIO_OK;
 }
 
 // launch custom freertos lora task
@@ -185,6 +238,8 @@ void LoraApp_Start(void) {
       .mq_mem = cmd_queue_mem,
       .mq_size = sizeof(cmd_queue_mem),
   };
+  cmd_queue = osMessageQueueNew(CMD_QUEUE_LEN, sizeof(LoraCmd), &q_attr);
+
   const osThreadAttr_t t_attr = {
       .name = "loraTask",
       .cb_mem = &lora_task_cb,
@@ -193,13 +248,26 @@ void LoraApp_Start(void) {
       .stack_size = sizeof(lora_task_stack),
       .priority = osPriorityNormal,
   };
-  cmd_queue = osMessageQueueNew(CMD_QUEUE_LEN, sizeof(LoraCmd), &q_attr);
   if (cmd_queue == NULL || osThreadNew(lora_task, NULL, &t_attr) == NULL) {
     Error_Handler();
+  }
+
+  if (!fw_is_base_station()) {
+    ErrLog_RegisterSink(forward_error);
   }
 }
 
 int LoraApp_Command(uint32_t machine_id, uint8_t kind) {
   LoraCmd cmd = {.machine_id = machine_id, .kind = kind};
+  return osMessageQueuePut(cmd_queue, &cmd, 0, 0) == osOK;
+}
+
+int LoraApp_SetError(err_code_t code, uint16_t detail) {
+  LoraCmd cmd = {.kind = CMD_SET_ERROR, .err_code = code, .err_detail = detail};
+  return osMessageQueuePut(cmd_queue, &cmd, 0, 0) == osOK;
+}
+
+int LoraApp_ClearError(err_module_t module) {
+  LoraCmd cmd = {.kind = CMD_CLEAR_ERROR, .err_code = (uint16_t)module};
   return osMessageQueuePut(cmd_queue, &cmd, 0, 0) == osOK;
 }
