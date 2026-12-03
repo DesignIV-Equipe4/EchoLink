@@ -26,7 +26,7 @@ OUTPUT_DEFS: tuple[tuple[int, str, str], ...] = (
 
 LORA_DIR_TX_BIT = 1 << 7
 
-INNOMAKER_BACKENDS = ["gs_usb", "candle", "socketcan"]
+INNOMAKER_BACKENDS = ["candle", "gs_usb", "socketcan"]
 BITRATES = [125000, 250000, 500000, 1000000]
 
 # Correspondance exacte avec sx1268_lora_bw_t (sx1268.h)
@@ -74,12 +74,32 @@ class CobIdBase(IntEnum):
     TPDO2 = 0x280
     RPDO2 = 0x300
     TPDO3 = 0x380
+    RPDO3 = 0x400
+    TPDO4 = 0x480
     HEARTBEAT = 0x700
 
 class CanCommand(IntEnum):
     START = 0
     STOP = 1
     OUTPUT_SET = 2
+
+
+# Table machines (base) : ID local 1..16 <-> ID machine LoRa 32 bits, 0 = vide
+MACHINE_TABLE_SIZE = 16
+
+
+class TableCmd(IntEnum):
+    SET = 0
+    DELETE = 1
+    CLEAR = 2
+    READ = 3
+
+
+class TableStatus(IntEnum):
+    OK = 0
+    INVALID_ID = 1
+    FLASH_ERR = 2
+    INVALID_CMD = 3
 
 
 class MachineState(IntEnum):
@@ -184,6 +204,25 @@ class BaseInfoPayload:
 
 
 @dataclass
+class TableCmdPayload:
+    cmd: TableCmd
+    local_id: int
+    machine_id: int
+
+
+@dataclass
+class TableEntryPayload:
+    cmd: TableCmd
+    status: TableStatus
+    local_id: int
+    machine_id: int  # 0 = vide
+
+
+def fmt_machine_id(machine_id: int) -> str:
+    return "--" if machine_id == 0 else f"0x{machine_id:08X} ({machine_id})"
+
+
+@dataclass
 class DecodedFrame:
     timestamp: float
     direction: str
@@ -197,7 +236,7 @@ class DecodedFrame:
 @dataclass
 class EmcyLogPayload:
     error_code: int
-    source_node_id: int   # 0 = Base, 1..255 = Machine
+    source_node_id: int   # 0 = Base, 1..16 = ID local machine, 0xFF = non appairée
     detail_lo: int
     rtc_epoch: int        # Timestamp RTC assigné par la base (0 si absent)
     decoded: DecodedErrCode
@@ -239,6 +278,12 @@ def encode_rpdo1(node_id: int, cmd: CanCommand, target_id: int, out_mask: int = 
 def encode_rpdo2(node_id: int, rpm: int, outputs: int, above_threshold: bool) -> Tuple[int, bytes]:
     return cob_id(CobIdBase.RPDO2, node_id), struct.pack(
         "<HBB", rpm & 0xFFFF, outputs & OUT_ALL_MASK, 1 if above_threshold else 0
+    )
+
+
+def encode_rpdo3(node_id: int, cmd: TableCmd, local_id: int = 0, machine_id: int = 0) -> Tuple[int, bytes]:
+    return cob_id(CobIdBase.RPDO3, node_id), struct.pack(
+        "<BBI", int(cmd), local_id & 0xFF, machine_id & 0xFFFFFFFF
     )
 
 
@@ -306,6 +351,30 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
         st_txt = RADIO_STATE_LABELS.get(rstate, str(rstate))
         summary = f"Local [{role_txt} #{mid}] {freq_mhz:.1f}MHz {fmt_sf(sf)}/{bw_txt} TX={pwr}dBm {st_txt} | Nœuds={machines} Drop={drop}"
         return DecodedFrame(now, direction, arb_id, "TPDO3", node_id, data, p, summary)
+
+    if base == CobIdBase.RPDO3 and n == 6:
+        c, lid, mid = struct.unpack("<BBI", data)
+        cmd = _enum(TableCmd, c)
+        p = TableCmdPayload(cmd, lid, mid)
+        cname = cmd.name if isinstance(cmd, TableCmd) else f"CMD({c})"
+        if cmd == TableCmd.SET:
+            summary = f"Table {cname} #{lid} = {fmt_machine_id(mid)}"
+        elif cmd == TableCmd.DELETE:
+            summary = f"Table {cname} #{lid}"
+        else:
+            summary = f"Table {cname}"
+        return DecodedFrame(now, direction, arb_id, "RPDO3", node_id, data, p, summary)
+
+    if base == CobIdBase.TPDO4 and n == 8:
+        c, st_raw, lid, mid, _ = struct.unpack("<BBBIB", data)
+        cmd = _enum(TableCmd, c)
+        st = _enum(TableStatus, st_raw)
+        p = TableEntryPayload(cmd, st, lid, mid)
+        cname = cmd.name if isinstance(cmd, TableCmd) else f"CMD({c})"
+        st_txt = st.name if isinstance(st, TableStatus) else f"ST({st_raw})"
+        slot = "toutes" if cmd == TableCmd.CLEAR else f"#{lid}"
+        summary = f"Table {cname} {st_txt} | {slot} = {fmt_machine_id(mid)}"
+        return DecodedFrame(now, direction, arb_id, "TPDO4", node_id, data, p, summary)
 
     if base == CobIdBase.HEARTBEAT and n >= 1:
         return DecodedFrame(now, direction, arb_id, "HB", node_id, data, None, f"Heartbeat Node#{node_id} = 0x{data[0]:02X}")

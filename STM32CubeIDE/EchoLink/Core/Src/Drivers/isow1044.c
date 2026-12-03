@@ -86,6 +86,12 @@ void ISOW1044_SetNodeId(isow1044_t *dev, uint8_t id) {
 }
 
 isow1044_error_t ISOW1044_Send(isow1044_t *dev, uint32_t std_id, uint8_t *tx_data, uint8_t length) {
+	return ISOW1044_SendFrame(dev, std_id, false, tx_data, length);
+}
+
+isow1044_error_t ISOW1044_SendFrame(isow1044_t *dev, uint32_t id, bool extended, uint8_t *tx_data, uint8_t length) {
+	// error detail: low 11 bits of the id
+	uint32_t std_id = id;
 	if((dev == NULL) || (dev->hcan == NULL) || (tx_data == NULL)) {
 		ErrLog_PushLocal(ERR_FROM_CAN_HW(ISOW1044_ERR_NULL_PTR), 0U, (uint16_t)(std_id & 0x7FFU));
 		return ISOW1044_ERR_NULL_PTR;
@@ -94,9 +100,9 @@ isow1044_error_t ISOW1044_Send(isow1044_t *dev, uint32_t std_id, uint8_t *tx_dat
 	CAN_TxHeaderTypeDef tx_header = {0};
 	uint32_t tx_mailbox;
 
-	tx_header.StdId = std_id;
-	tx_header.ExtId = 0;
-	tx_header.IDE   = CAN_ID_STD;
+	tx_header.StdId = extended ? 0U : id;
+	tx_header.ExtId = extended ? id : 0U;
+	tx_header.IDE   = extended ? CAN_ID_EXT : CAN_ID_STD;
 	tx_header.RTR   = CAN_RTR_DATA;
 	tx_header.DLC   = length;
 	tx_header.TransmitGlobalTime = DISABLE;

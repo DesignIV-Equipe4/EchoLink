@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define CAN_PROTOCOL_VERSION_MAJOR  1U
-#define CAN_PROTOCOL_VERSION_MINOR  1U
+#define CAN_PROTOCOL_VERSION_MINOR  2U
 #define CAN_PROTOCOL_VERSION_PATCH  0U
 
 // CANopen CiA 301 Base COB-IDs (StdId = Base + local_node_id [1..127])
@@ -13,13 +13,19 @@
 #define CANOPEN_TPDO2_BASE          0x280U  // STM32 -> PC : LoRa Packet Debug
 #define CANOPEN_RPDO2_BASE          0x300U  // PC B -> STM32 B : RPM & Outputs
 #define CANOPEN_TPDO3_BASE          0x380U  // STM32 -> PC : Local Base Station Info
+#define CANOPEN_RPDO3_BASE          0x400U  // PC -> STM32 base : Machine table command
+#define CANOPEN_TPDO4_BASE          0x480U  // STM32 base -> PC : Machine table entry / reply
 #define CANOPEN_EMCY_BASE           0x080U  // STM32 -> PC : Emergency (Error) Messages
 
+// Machine table (base only): local id 1..16 <-> 32-bit LoRa machine id
+// local id 0 = base, machine id 0 = empty slot
+#define CAN_TABLE_SIZE              16U
+
 /* Bitmasks outputs (TPDO1 / RPDO1 / RPDO2) */
-#define CAN_OUT_STARTER           (1U << 0U)
+#define CAN_OUT_STARTER             (1U << 0U)
 #define CAN_OUT_KEY_ON              (1U << 1U)
 #define CAN_OUT_HORN                (1U << 2U)
-#define CAN_OUT_WARNING_LIGHT              (1U << 3U)
+#define CAN_OUT_WARNING_LIGHT       (1U << 3U)
 #define CAN_OUT_ALL_MASK            (0x0FU)
 
 // Bit 7 pkt_kind_dir (TPDO2) : 0 = RX LoRa, 1 = TX/Forward LoRa
@@ -37,6 +43,38 @@ typedef enum {
     CAN_CMD_STOP    = 1U,   // PAYLOAD_STOP
     CAN_CMD_IO_SET  = 2U    // Force output states STARTER / KEY_ON / HORN / WARNING_LIGHT
 } echolink_can_cmd_t;
+
+typedef enum {
+    CAN_TBL_SET     = 0U,   // slot local_id = machine_id, cleared from any other slot (0 = delete)
+    CAN_TBL_DELETE  = 1U,   // slot local_id emptied
+    CAN_TBL_CLEAR   = 2U,   // all slots emptied
+    CAN_TBL_READ    = 3U    // reply: one TPDO4 per slot, local ids 1..16
+} echolink_can_tbl_cmd_t;
+
+typedef enum {
+    CAN_TBL_OK          = 0U,
+    CAN_TBL_INVALID_ID  = 1U,   // local_id not in 1..16
+    CAN_TBL_FLASH_ERR   = 2U,   // table not saved, unchanged in RAM
+    CAN_TBL_INVALID_CMD = 3U
+} echolink_can_tbl_status_t;
+
+// RPDO3 (6 bytes) : PC -> STM32 base
+typedef struct __attribute__((packed)) {
+    uint8_t  cmd;             // echolink_can_tbl_cmd_t
+    uint8_t  local_id;        // 1..16, ignored by CLEAR / READ
+    uint32_t machine_id;      // LoRa id, SET only
+} can_rpdo3_table_cmd_t;
+
+// TPDO4 (8 bytes) : STM32 base -> PC
+// sent only as a reply: 1 per SET / DELETE / CLEAR (+1 for the slot a SET took the id from),
+// 16 per READ. status OK: slot local_id now holds machine_id (CLEAR: local_id 0, all empty)
+typedef struct __attribute__((packed)) {
+    uint8_t  cmd;             // echolink_can_tbl_cmd_t being answered
+    uint8_t  status;          // echolink_can_tbl_status_t
+    uint8_t  local_id;        // 1..16
+    uint32_t machine_id;      // 0 = empty slot
+    uint8_t  reserved;
+} can_tpdo4_table_entry_t;
 
 // RPDO1 (4 bytes) : PC A -> STM32 A
 typedef struct __attribute__((packed)) {
@@ -60,7 +98,7 @@ typedef struct __attribute__((packed)) {
 // RPDO2 (4 bytes) : PC B -> STM32 B
 typedef struct __attribute__((packed)) {
     uint16_t rpm;             // RPM (0xFFFF = unknown)
-    uint8_t  outputs;         // Bits 0..3 : real state of STARTER, KEY_ON, HORN, 
+    uint8_t  outputs;         // Bits 0..3 : real state of STARTER, KEY_ON, HORN, WARNING_LIGHT
     uint8_t  flags;           // Bit 0 : rpm >= threshold
 } can_rpdo2_sim_t;
 
@@ -100,5 +138,7 @@ _Static_assert(sizeof(can_rpdo2_sim_t) == 4U, "RPDO2 size mismatch");
 _Static_assert(sizeof(can_tpdo2_lora_debug_t) == 8U, "TPDO2 size mismatch");
 _Static_assert(sizeof(can_tpdo3_base_info_t) == 8U, "TPDO3 size mismatch");
 _Static_assert(sizeof(can_emcy_log_t) == 8U, "EMCY size mismatch");
+_Static_assert(sizeof(can_rpdo3_table_cmd_t) == 6U, "RPDO3 size mismatch");
+_Static_assert(sizeof(can_tpdo4_table_entry_t) == 8U, "TPDO4 size mismatch");
 
 #endif /* INC_PROTOCOLS_ECHOLINK_CAN_PROTOCOL_H_ */

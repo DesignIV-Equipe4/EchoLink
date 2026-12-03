@@ -23,6 +23,7 @@ from protocols.canopen import BITRATES, INNOMAKER_BACKENDS
 from ui.control_view import ControlView
 from ui.debug_view import DebugView
 from ui.error_log_view import ErrorLogView
+from ui.pairing_view import PairingView
 from ui.icons import icon_refresh
 from ui.theme import STYLESHEET, led_style
 
@@ -62,7 +63,7 @@ class MainWindow(QMainWindow):
 
         self.cmb_backend = QComboBox()
         self.cmb_backend.addItems(INNOMAKER_BACKENDS)
-        self.cmb_backend.setCurrentText("socketcan" if platform.system() == "Linux" else "gs_usb")
+        self.cmb_backend.setCurrentText("socketcan" if platform.system() == "Linux" else "candle")
         self.cmb_backend.setFixedHeight(34)
         self.cmb_backend.setMinimumWidth(100)
 
@@ -112,9 +113,11 @@ class MainWindow(QMainWindow):
         self.control_view = ControlView(self.mgr)
         self.debug_view = DebugView(self.mgr)
         self.error_view = ErrorLogView(self.mgr)
+        self.pairing_view = PairingView(self.mgr)
         self.tabs.addTab(self.control_view, "Contrôle")
         self.tabs.addTab(self.debug_view, "Débogage Mesh && CAN")
         self.tabs.addTab(self.error_view, "Erreurs (0)")
+        self.tabs.addTab(self.pairing_view, "Appairage")
         root.addWidget(self.tabs, stretch=1)
 
     def _set_led(self, connected: bool) -> None:
@@ -141,6 +144,8 @@ class MainWindow(QMainWindow):
 
     def _on_can_id_changed(self, val: int) -> None:
         self.mgr.local_can_id = val
+        self.mgr.table_loaded = False  # autre nœud CAN : table à relire
+        self.mgr.machine_table_updated.emit()
         self.control_view.sync_local_can_id()
 
     def _toggle_conn(self) -> None:

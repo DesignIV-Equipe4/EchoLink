@@ -42,6 +42,8 @@ bool ISOW1044_IsFaultActive(isow1044_t *dev);
 void ISOW1044_SetNodeId(isow1044_t *dev, uint8_t id);
 
 isow1044_error_t ISOW1044_Send(isow1044_t *dev, uint32_t std_id, uint8_t *tx_data, uint8_t length);
+// extended: 29-bit id (e.g. J1939), otherwise 11-bit
+isow1044_error_t ISOW1044_SendFrame(isow1044_t *dev, uint32_t id, bool extended, uint8_t *tx_data, uint8_t length);
 
 // Callback
 bool ISOW1044_ReceiveFrame(CAN_HandleTypeDef *hcan, CAN_RxHeaderTypeDef *rx_header, uint8_t *rx_data);

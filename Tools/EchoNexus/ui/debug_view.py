@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor
@@ -26,7 +26,15 @@ from PySide6.QtWidgets import (
 
 from core.manager import BaseStationInfo, EchoLinkManager, MeshNodeInfo
 from protocols.canopen import (
+    BaseInfoPayload,
+    CmdPayload,
     DecodedFrame,
+    EmcyLogPayload,
+    LoraDebugPayload,
+    MachineStatePayload,
+    TableCmd,
+    TableCmdPayload,
+    TableEntryPayload,
     LORA_BW_LABELS,
     RADIO_ERR_LABELS,
     RADIO_STATE_LABELS,
@@ -38,8 +46,9 @@ from ui.icons import icon_clear, icon_export, icon_pause, icon_play
 from ui.theme import ROW_TINTS, pill_preset
 
 
-MESH_COLS = ["Mesh ID", "État", "CMD", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
-LOG_COLS = ["Heure", "Dir", "COB-ID", "PDO", "Hex", "Décodage"]
+MESH_COLS = ["ID local", "ID machine", "État", "CMD", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
+LOG_COLS = ["Heure", "Dir", "COB-ID", "PDO", "Nœud (local · machine)", "Hex", "Décodage"]
+LOG_COL_CENTERED = 5  # colonnes centrées : Heure .. Nœud
 MAX_ROWS = 800
 
 
@@ -48,7 +57,7 @@ class DebugView(QWidget):
         super().__init__(parent)
         self.mgr = mgr
         self._node_rows: Dict[int, int] = {}
-        self._frames: List[DecodedFrame] = []
+        self._frames: List[Tuple[DecodedFrame, str]] = []
         self._paused = False
         self._build_ui()
 
@@ -56,6 +65,7 @@ class DebugView(QWidget):
         self.mgr.base_info_updated.connect(self._on_base_info)
         self.mgr.bus.connection_changed.connect(self._on_conn_changed)
         self.mgr.frame_logged.connect(self._on_frame)
+        self.mgr.machine_table_updated.connect(self._refresh_machine_ids)
         self._on_base_info(self.mgr.base_info)
 
     def _build_ui(self) -> None:
@@ -92,9 +102,9 @@ class DebugView(QWidget):
         bar.addStretch()
 
         self.cmb_filter = QComboBox()
-        self.cmb_filter.addItems(["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "HB", "RAW"])
+        self.cmb_filter.addItems(["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "RPDO3", "TPDO4", "HB", "RAW"])
         self.txt_search = QLineEdit()
-        self.txt_search.setPlaceholderText("Filtrer (ex: SF7, Mesh#1, 0x181)...")
+        self.txt_search.setPlaceholderText("Filtrer (ex: SF7, #1, 0x1234ABCD, 0x181)...")
         self.txt_search.setMaximumWidth(220)
         self.btn_pause = QPushButton(" Pause")
         self.btn_pause.setCheckable(True)
@@ -204,7 +214,7 @@ class DebugView(QWidget):
         boost_txt = "BOOST" if b.rx_boosted else "STD"
         ts = datetime.datetime.fromtimestamp(b.last_seen).strftime("%H:%M:%S") if b.last_seen else "--"
 
-        self._base_fields["mesh_id"].setText(f"#{b.local_mesh_id} / CAN #{self.mgr.local_can_id}")
+        self._base_fields["mesh_id"].setText(f"{self.mgr.node_label(b.local_mesh_id)} / CAN #{self.mgr.local_can_id}")
         self._base_fields["mod"].setText(f"{fmt_sf(b.sf)} / {bw_txt}")
         self._base_fields["freq"].setText(f"{b.freq_mhz:.1f} MHz" if b.freq_mhz > 0 else "--")
         self._base_fields["tx_pwr"].setText(f"{b.tx_pwr_dbm} dBm · {boost_txt}")
@@ -220,8 +230,10 @@ class DebugView(QWidget):
         r = self._node_rows[n.mesh_id]
         out_txt = fmt_outputs(n.outputs, active_only=True)
         ts = datetime.datetime.fromtimestamp(n.last_seen).strftime("%H:%M:%S") if n.last_seen else "--"
+        mid = self.mgr.machine_id_of(n.mesh_id)
         vals = [
             f"#{n.mesh_id}",
+            f"0x{mid:08X}" if mid else "non appairé",
             n.state.name,
             n.cmd_status.name,
             "--" if n.rpm == RPM_UNKNOWN else str(n.rpm),
@@ -238,21 +250,50 @@ class DebugView(QWidget):
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.tbl_mesh.setItem(r, c, item)
 
-    def _matches(self, f: DecodedFrame) -> bool:
+    def _refresh_machine_ids(self) -> None:
+        # table relue / modifiée : colonne ID machine à jour
+        for mesh_id, r in self._node_rows.items():
+            mid = self.mgr.machine_id_of(mesh_id)
+            item = QTableWidgetItem(f"0x{mid:08X}" if mid else "non appairé")
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.tbl_mesh.setItem(r, 1, item)
+
+    def _frame_nodes(self, f: DecodedFrame) -> str:
+        """Nœud(s) mesh d'une trame, avec les deux IDs (état de la table à la réception)."""
+        p, lbl = f.payload, self.mgr.node_label
+        if isinstance(p, CmdPayload):
+            return lbl(p.target_id)
+        if isinstance(p, MachineStatePayload):
+            return lbl(p.machine_id)
+        if isinstance(p, LoraDebugPayload):
+            return f"{lbl(p.src_id)} → {lbl(p.dst_id)}"
+        if isinstance(p, BaseInfoPayload):
+            return lbl(p.local_mesh_id)
+        if isinstance(p, EmcyLogPayload):
+            return lbl(p.source_node_id)
+        if isinstance(p, (TableCmdPayload, TableEntryPayload)):
+            # CLEAR, et la requête READ (ses réponses portent chacune un emplacement)
+            if p.cmd == TableCmd.CLEAR or (isinstance(p, TableCmdPayload) and p.cmd == TableCmd.READ):
+                return "toutes"
+            return f"#{p.local_id} · 0x{p.machine_id:08X}" if p.machine_id else f"#{p.local_id} · vide"
+        return ""
+
+    def _matches(self, f: DecodedFrame, nodes: str) -> bool:
         srv = self.cmb_filter.currentText()
         if srv != "TOUS" and f.service != srv:
             return False
         q = self.txt_search.text().strip().lower()
-        return not q or q in f"0x{f.arb_id:03x} {f.service} {f.summary} {f.raw.hex(' ')}".lower()
+        return not q or q in f"0x{f.arb_id:03x} {f.service} {nodes} {f.summary} {f.raw.hex(' ')}".lower()
 
     def _on_frame(self, f: DecodedFrame) -> None:
-        self._frames.append(f)
+        nodes = self._frame_nodes(f)
+        self._frames.append((f, nodes))
         if len(self._frames) > MAX_ROWS:
             self._frames.pop(0)
-        if not self._paused and self._matches(f):
-            self._append_log_row(f)
+        if not self._paused and self._matches(f, nodes):
+            self._append_log_row(f, nodes)
 
-    def _append_log_row(self, f: DecodedFrame) -> None:
+    def _append_log_row(self, f: DecodedFrame, nodes: str) -> None:
         if f.service == "EMCY":
             tint = ROW_TINTS["EMCY"]
         else:
@@ -263,11 +304,11 @@ class DebugView(QWidget):
         r = self.tbl_log.rowCount()
         self.tbl_log.insertRow(r)
         ts = datetime.datetime.fromtimestamp(f.timestamp).strftime("%H:%M:%S.%f")[:-3]
-        vals = [ts, f.direction, f"0x{f.arb_id:03X}", f.service, f.raw.hex(" ").upper(), f.summary]
+        vals = [ts, f.direction, f"0x{f.arb_id:03X}", f.service, nodes, f.raw.hex(" ").upper(), f.summary]
         for c, txt in enumerate(vals):
             item = QTableWidgetItem(txt)
             item.setBackground(tint)
-            if c < 4:
+            if c < LOG_COL_CENTERED:
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.tbl_log.setItem(r, c, item)
         self.tbl_log.scrollToBottom()
@@ -283,9 +324,9 @@ class DebugView(QWidget):
 
     def _rebuild_log(self) -> None:
         self.tbl_log.setRowCount(0)
-        for f in self._frames:
-            if self._matches(f):
-                self._append_log_row(f)
+        for f, nodes in self._frames:
+            if self._matches(f, nodes):
+                self._append_log_row(f, nodes)
 
     def _export_csv(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Exporter log CANopen", "echolink_debug.csv", "CSV (*.csv)")
@@ -294,6 +335,6 @@ class DebugView(QWidget):
         with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(LOG_COLS)
-            for f in self._frames:
+            for f, nodes in self._frames:
                 ts = datetime.datetime.fromtimestamp(f.timestamp).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-                w.writerow([ts, f.direction, f"0x{f.arb_id:03X}", f.service, f.raw.hex(" ").upper(), f.summary])
+                w.writerow([ts, f.direction, f"0x{f.arb_id:03X}", f.service, nodes, f.raw.hex(" ").upper(), f.summary])

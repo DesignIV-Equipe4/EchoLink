@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from core.can_bus import CanBus
 from core.simulator import EngineSimulator
@@ -16,8 +16,14 @@ from protocols.canopen import (
     MachineState,
     MachineStatePayload,
     EmcyLogPayload,
+    MACHINE_TABLE_SIZE,
     RPM_UNKNOWN,
+    TableCmd,
+    TableEntryPayload,
+    TableStatus,
     encode_rpdo1,
+    encode_rpdo3,
+    fmt_machine_id,
     fmt_outputs,
 )
 from protocols.error_codes import ErrSeverity
@@ -60,6 +66,13 @@ class BaseStationInfo:
     last_seen: float = 0.0
 
 
+# EMCY : machine absente de la table de la base
+UNPAIRED_LOCAL_ID = 0xFF
+
+# délai max pour la réponse TPDO4 de la base
+TABLE_REPLY_TIMEOUT_MS = 500
+
+
 class EchoLinkManager(QObject):
     frame_logged = Signal(object)
     node_updated = Signal(object)
@@ -68,6 +81,7 @@ class EchoLinkManager(QObject):
     emcy_received = Signal(object)          # EmcyLogPayload
     activity_event = Signal(str)
     toast = Signal(str)
+    machine_table_updated = Signal()
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -77,28 +91,120 @@ class EchoLinkManager(QObject):
         self.nodes: Dict[int, MeshNodeInfo] = {}
         self.base_info = BaseStationInfo()
         self.error_logs: List[EmcyLogPayload] = []
+        # machine_table[i] = ID machine de l'ID local i + 1, 0 = vide
+        self.machine_table: List[int] = [0] * MACHINE_TABLE_SIZE
+        self.table_loaded = False
+        self._read_seen: set[int] = set()
+
+        self._table_timer = QTimer(self)
+        self._table_timer.setSingleShot(True)
+        self._table_timer.setInterval(TABLE_REPLY_TIMEOUT_MS)
+        self._table_timer.timeout.connect(self._on_table_timeout)
 
         self.bus.frame_received.connect(self._on_frame)
+        self.bus.connection_changed.connect(self._on_connection_changed)
         self.bus.error_occurred.connect(self.toast.emit)
         self.sim.tx_requested.connect(self._send_from_sim)
+
+    # ---- IDs : local 1..16 <-> machine LoRa 32 bits ----
+
+    def machine_id_of(self, local_id: int) -> int:
+        """ID machine LoRa de l'ID local, 0 si vide ou hors 1..16."""
+        if 1 <= local_id <= MACHINE_TABLE_SIZE:
+            return self.machine_table[local_id - 1]
+        return 0
+
+    def node_label(self, local_id: int) -> str:
+        """Les deux IDs : '#3 · 0x1234ABCD', 'BASE', '#3 · non appairé'."""
+        if local_id == 0:
+            return "BASE"
+        if local_id == UNPAIRED_LOCAL_ID:
+            return "non appairé"
+        if not 1 <= local_id <= MACHINE_TABLE_SIZE:
+            return f"#{local_id} · hors table"
+        mid = self.machine_id_of(local_id)
+        return f"#{local_id} · 0x{mid:08X}" if mid else f"#{local_id} · non appairé"
 
     def send_start(self, target_mesh_id: int) -> bool:
         ok = self.bus.send(*encode_rpdo1(self.local_can_id, CanCommand.START, target_mesh_id))
         if ok:
-            self.activity_event.emit(f"TX START -> Mesh#{target_mesh_id}")
+            self.activity_event.emit(f"TX START -> {self.node_label(target_mesh_id)}")
         return ok
 
     def send_stop(self, target_mesh_id: int) -> bool:
         ok = self.bus.send(*encode_rpdo1(self.local_can_id, CanCommand.STOP, target_mesh_id))
         if ok:
-            self.activity_event.emit(f"TX STOP -> Mesh#{target_mesh_id}")
+            self.activity_event.emit(f"TX STOP -> {self.node_label(target_mesh_id)}")
         return ok
 
     def send_output_set(self, target_mesh_id: int, out_mask: int, out_vals: int) -> bool:
         ok = self.bus.send(*encode_rpdo1(self.local_can_id, CanCommand.OUTPUT_SET, target_mesh_id, out_mask, out_vals))
         if ok:
-            self.activity_event.emit(f"TX OUTPUT_SET -> Mesh#{target_mesh_id} ({fmt_outputs(out_vals, out_mask)})")
+            self.activity_event.emit(f"TX OUTPUT_SET -> {self.node_label(target_mesh_id)} ({fmt_outputs(out_vals, out_mask)})")
         return ok
+
+    # ---- Table machines (base) ----
+
+    def _send_table_cmd(self, cmd: TableCmd, local_id: int = 0, machine_id: int = 0) -> bool:
+        ok = self.bus.send(*encode_rpdo3(self.local_can_id, cmd, local_id, machine_id))
+        if ok:
+            self._table_timer.start()
+        return ok
+
+    def table_read(self) -> bool:
+        self._read_seen = set()
+        return self._send_table_cmd(TableCmd.READ)
+
+    def table_set(self, local_id: int, machine_id: int) -> bool:
+        ok = self._send_table_cmd(TableCmd.SET, local_id, machine_id)
+        if ok:
+            self.activity_event.emit(f"TX TABLE SET #{local_id} = {fmt_machine_id(machine_id)}")
+        return ok
+
+    def table_delete(self, local_id: int) -> bool:
+        ok = self._send_table_cmd(TableCmd.DELETE, local_id)
+        if ok:
+            self.activity_event.emit(f"TX TABLE DELETE #{local_id}")
+        return ok
+
+    def table_clear(self) -> bool:
+        ok = self._send_table_cmd(TableCmd.CLEAR)
+        if ok:
+            self.activity_event.emit("TX TABLE CLEAR")
+        return ok
+
+    def _on_connection_changed(self, connected: bool, _info: str) -> None:
+        self.table_loaded = False
+        if connected:
+            self.table_read()
+        self.machine_table_updated.emit()
+
+    def _on_table_timeout(self) -> None:
+        if self._read_seen:
+            self.toast.emit(
+                f"Table machines : lecture incomplète ({len(self._read_seen)}/{MACHINE_TABLE_SIZE}), relancer la lecture."
+            )
+        else:
+            self.toast.emit("Table machines : aucune réponse de la base (vérifier CAN # et le rôle base).")
+
+    def _on_table_entry(self, p: TableEntryPayload) -> None:
+        self._table_timer.stop()
+        if p.status != TableStatus.OK:
+            st = p.status.name if isinstance(p.status, TableStatus) else str(p.status)
+            self.toast.emit(f"Table machines : erreur {st} (#{p.local_id})")
+            return
+        if p.cmd == TableCmd.CLEAR:
+            self.machine_table = [0] * MACHINE_TABLE_SIZE
+        elif 1 <= p.local_id <= MACHINE_TABLE_SIZE:
+            self.machine_table[p.local_id - 1] = p.machine_id
+        if p.cmd == TableCmd.READ and 1 <= p.local_id <= MACHINE_TABLE_SIZE:
+            self._read_seen.add(p.local_id)
+            if len(self._read_seen) == MACHINE_TABLE_SIZE:
+                self.table_loaded = True
+                self._read_seen = set()
+            else:
+                self._table_timer.start()  # attend la suite de la lecture
+        self.machine_table_updated.emit()
 
     def _send_from_sim(self, arb_id: int, data: bytes) -> None:
         if self.bus.connected:
@@ -168,12 +274,17 @@ class EchoLinkManager(QObject):
             b.tx_dropped = p.tx_dropped
             b.last_seen = frame.timestamp
 
+        elif isinstance(p, TableEntryPayload):
+            if frame.node_id == self.local_can_id:
+                self._on_table_entry(p)
+                self.activity_event.emit(frame.summary)
+
         elif isinstance(p, EmcyLogPayload):
             self.error_logs.append(p)
             if len(self.error_logs) > 1000:
                 self.error_logs.pop(0)
 
-            if p.source_node_id != 0:
+            if 1 <= p.source_node_id <= MACHINE_TABLE_SIZE:
                 node = self._get_node(p.source_node_id)
                 node.last_error_code = p.error_code
                 node.last_error_text = f"[{p.decoded.module_name}] {p.decoded.description}"
@@ -182,10 +293,10 @@ class EchoLinkManager(QObject):
 
             self.emcy_received.emit(p)
             self.activity_event.emit(
-                f"ERREUR {p.source_label} [{p.decoded.domain_name}/{p.decoded.module_name}] : "
+                f"ERREUR {self.node_label(p.source_node_id)} [{p.decoded.domain_name}/{p.decoded.module_name}] : "
                 f"{p.decoded.description} (det=0x{p.detail_lo:02X})"
             )
             if p.decoded.severity_id >= ErrSeverity.ERROR:
-                self.toast.emit(f"{p.source_label} — {p.decoded.description}")
+                self.toast.emit(f"{self.node_label(p.source_node_id)} — {p.decoded.description}")
 
         self.base_info_updated.emit(self.base_info)

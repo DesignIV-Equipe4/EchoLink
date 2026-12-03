@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from core.manager import EchoLinkManager, MeshNodeInfo
 from core.simulator import SimSettings
-from protocols.canopen import CmdStatus, MachineState, OUTPUT_DEFS, RPM_UNKNOWN
+from protocols.canopen import CmdStatus, MACHINE_TABLE_SIZE, MachineState, OUTPUT_DEFS, RPM_UNKNOWN
 from ui.icons import icon_play, icon_reset, icon_stop
 from ui.theme import pill_preset
 
@@ -114,13 +114,16 @@ class ControlView(QWidget):
 
         top = QHBoxLayout()
         top.setSpacing(10)
-        lbl_target = QLabel("Nœud cible (0–255)", objectName="Muted")
+        lbl_target = QLabel(f"Nœud cible (1–{MACHINE_TABLE_SIZE})", objectName="Muted")
 
         self.spin_target = QSpinBox()
-        self.spin_target.setRange(0, 255)
+        self.spin_target.setRange(1, MACHINE_TABLE_SIZE)
         self.spin_target.setValue(1)
         self.spin_target.setFixedHeight(32)
         self.spin_target.setMinimumWidth(88)
+
+        # ID machine LoRa de la cible, depuis la table de la base
+        self.lbl_target_mid = QLabel("", objectName="MonoValue")
 
         self.lbl_state_pill = QLabel("EN ATTENTE")
         self.lbl_state_pill.setStyleSheet(pill_preset("neutral"))
@@ -133,6 +136,7 @@ class ControlView(QWidget):
 
         top.addWidget(lbl_target)
         top.addWidget(self.spin_target)
+        top.addWidget(self.lbl_target_mid)
         top.addSpacing(6)
         top.addWidget(self.lbl_state_pill)
         top.addWidget(self.lbl_cmd_pill)
@@ -286,6 +290,8 @@ class ControlView(QWidget):
         self.btn_start.clicked.connect(lambda: self.mgr.send_start(self.spin_target.value()))
         self.btn_stop.clicked.connect(lambda: self.mgr.send_stop(self.spin_target.value()))
         self.spin_target.valueChanged.connect(self._refresh_selected_node)
+        self.spin_target.valueChanged.connect(self._refresh_target_mid)
+        self.mgr.machine_table_updated.connect(self._refresh_target_mid)
         self.btn_sim_reset.clicked.connect(self.mgr.sim.reset)
 
         for w in [self.cmb_attempts, self.spin_delay, self.spin_thresh, self.spin_ok_rpm, self.spin_fail_rpm]:
@@ -301,6 +307,11 @@ class ControlView(QWidget):
         self.mgr.sim.updated.connect(self._on_sim_updated)
 
         self._set_controls_enabled(self.mgr.bus.connected)
+        self._refresh_target_mid()
+
+    def _refresh_target_mid(self) -> None:
+        mid = self.mgr.machine_id_of(self.spin_target.value())
+        self.lbl_target_mid.setText(f"0x{mid:08X}" if mid else "non appairé")
 
     def _on_role_changed(self, is_base: bool) -> None:
         self.stack.setCurrentIndex(0 if is_base else 1)
@@ -336,6 +347,22 @@ class ControlView(QWidget):
         node = self.mgr.nodes.get(self.spin_target.value())
         if node:
             self._on_node_updated(node)
+        else:
+            self._clear_node_display()  # pas l'état de la cible précédente
+
+    def _clear_node_display(self) -> None:
+        self.lbl_last_err.setVisible(False)
+        self.lbl_state_pill.setText("EN ATTENTE")
+        self.lbl_state_pill.setStyleSheet(pill_preset("neutral"))
+        self.lbl_cmd_pill.setText("CMD : --")
+        self.lbl_cmd_pill.setStyleSheet(pill_preset("muted"))
+        self.lbl_rf_pill.setText("RF : -- dBm")
+        self.lbl_base_rpm.setText("-- RPM")
+        for _bit, name, btn in self._out_buttons:
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.setText(f"{name}\nOFF")
+            btn.blockSignals(False)
 
     def _set_controls_enabled(self, connected: bool) -> None:
         self.btn_start.setEnabled(connected)

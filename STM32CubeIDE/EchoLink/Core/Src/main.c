@@ -30,6 +30,8 @@
 #include "Systems/bms_monitor.h"
 #include "Systems/error_log.h"
 #include "Comm/lora_app.h"
+#include "Systems/machine_table.h"
+#include "Comm/can_machine_table.h"
 #include "../LoraComm/platform_fw.h"
 #include "Comm/can_app.h"
 #include <string.h>
@@ -231,6 +233,10 @@ int main(void)
   if(is_base) {
       printf("[INFO] starting as base (id: %lu)\n", (unsigned long)local_id);
       BaseRtc_Init();
+      MachineTable_Init(); // before LoRa / CAN tasks read it
+      if(!CanMachineTable_Init()) {
+        Error_Handler();
+      }
   } else {
       printf("[INFO] starting as machine (id: %lu)\n", (unsigned long)local_id);
   }
@@ -244,9 +250,8 @@ int main(void)
     Error_Handler();
   }
 
-  if(CanApp_Init() != BMS_OK) {
-	Error_Handler();
-  }
+  // not fatal: boards without an ISOW1044 still boot, without CAN
+  (void)CanApp_Init();
 
   HAL_LPTIM_PWM_Start(&hlptim2, 47999, 16000); // 1s on - 0.5s off
 

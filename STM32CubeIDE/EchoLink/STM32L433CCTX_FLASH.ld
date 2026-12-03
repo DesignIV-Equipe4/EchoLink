@@ -47,8 +47,11 @@ MEMORY
 {
   RAM    (xrw)    : ORIGIN = 0x20000000,   LENGTH = 48K
   RAM2    (xrw)    : ORIGIN = 0x10000000,   LENGTH = 16K
-  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 256K
+  FLASH    (rx)    : ORIGIN = 0x8000000,   LENGTH = 254K
+  MTABLE   (r)     : ORIGIN = 0x803F800,   LENGTH = 2K   /* last page: machine table (machine_table.c) */
 }
+
+_machine_table_start = ORIGIN(MTABLE);
 
 /* Sections */
 SECTIONS

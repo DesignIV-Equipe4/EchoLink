@@ -73,7 +73,7 @@ class ErrorLogView(QWidget):
         self.cmb_mod.addItems(["TOUS"] + [m.name for m in ErrModule])
 
         self.txt_search = QLineEdit()
-        self.txt_search.setPlaceholderText("Filtrer (Mesh#1, RPM, 0x6A01)...")
+        self.txt_search.setPlaceholderText("Filtrer (#1, BASE, RPM, 0x6A01)...")
         self.txt_search.setMaximumWidth(210)
 
         self.btn_clear = QPushButton(" Vider")
@@ -116,7 +116,7 @@ class ErrorLogView(QWidget):
             return False
         q = self.txt_search.text().strip().lower()
         if q:
-            hay = f"{e.source_label} {d.module_name} {d.severity_name} 0x{e.error_code:04x} {d.description}".lower()
+            hay = f"{self.mgr.node_label(e.source_node_id)} {d.module_name} {d.severity_name} 0x{e.error_code:04x} {d.description}".lower()
             if q not in hay:
                 return False
         return True
@@ -137,7 +137,7 @@ class ErrorLogView(QWidget):
         d = e.decoded
         vals = [
             e.rtc_str,
-            e.source_label,
+            self.mgr.node_label(e.source_node_id),
             d.severity_name,
             d.domain_name,
             d.module_name,
@@ -176,6 +176,6 @@ class ErrorLogView(QWidget):
             for e in self._entries:
                 d = e.decoded
                 w.writerow([
-                    e.rtc_str, e.source_label, d.severity_name, d.domain_name,
+                    e.rtc_str, self.mgr.node_label(e.source_node_id), d.severity_name, d.domain_name,
                     d.module_name, f"0x{e.error_code:04X}", f"0x{e.detail_lo:02X}", d.description,
                 ])

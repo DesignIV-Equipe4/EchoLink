@@ -47,13 +47,20 @@ static void ErrLog_PushInternal(uint32_t node_id, uint32_t cmd_ack_id, err_code_
         .detail         = detail,
     };
 
-    taskENTER_CRITICAL();
+    // before the scheduler: one context, and a critical section there would leave
+    // BASEPRI set until osKernelStart (HAL tick masked -> HAL_Delay hangs)
+    bool rtos = osKernelGetState() == osKernelRunning;
+    if(rtos) {
+        taskENTER_CRITICAL();
+    }
     ring[head] = entry;
     head = (uint16_t)((head + 1U) % ERR_LOG_CAPACITY);
     if(count < ERR_LOG_CAPACITY) {
         count++;
     }
-    taskEXIT_CRITICAL();
+    if(rtos) {
+        taskEXIT_CRITICAL();
+    }
 
     // DEBUG only
     printf("[ERR] rtc=%lu up=%lu node=%lu ack=%lu code=0x%04X det=0x%04X\r\n",

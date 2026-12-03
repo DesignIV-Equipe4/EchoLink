@@ -12,13 +12,14 @@
 #include "FreeRTOS.h"
 #include "Systems/bms_monitor.h"
 #include "Systems/error_log.h"
+#include "Systems/hw_crc.h"
+#include "Systems/machine_table.h"
 #include "cmsis_os2.h"
 #include "main.h"
 #include "queue.h"
 #include "task.h"
 
 extern RNG_HandleTypeDef hrng;
-extern CRC_HandleTypeDef hcrc;
 // radio instance and its config live in main.c (USER CODE PV)
 extern radio_t radio_dev;
 extern const radio_lora_config_t radio_cfg_dev;
@@ -53,6 +54,7 @@ static const NodeConfig node_cfg = {
 };
 
 static Node node; // large = off the stack
+static int is_base; // role strap, read once in LoraApp_Init
 
 //
 // task + queue
@@ -77,14 +79,19 @@ static osMessageQueueId_t cmd_queue;
 static StaticTask_t lora_task_cb;
 static uint64_t lora_task_stack[256]; // 2 KB, uint64_t for 8-byte alignment
 
-// DEBUG only: frame as seen on the radio
-static void log_frame(const uint8_t *buf, size_t len) {
-  Packet p;
+// 1 if the frame's CRC is good and it decodes
+static int decode_frame(const uint8_t *buf, size_t len, Packet *p) {
   size_t body = len - PACKET_CRC_SIZE;
   size_t off = body;
   uint32_t crc;
-  if (len < PACKET_CRC_SIZE || !read_u32_le(buf, len, &off, &crc) ||
-      crc != fw_crc32(buf, body) || !packet_decode(buf, body, &p)) {
+  return len >= PACKET_CRC_SIZE && read_u32_le(buf, len, &off, &crc) &&
+         crc == fw_crc32(buf, body) && packet_decode(buf, body, p);
+}
+
+// DEBUG only: frame as seen on the radio
+static void log_frame(const uint8_t *buf, size_t len) {
+  Packet p;
+  if (!decode_frame(buf, len, &p)) {
     printf(" len=%u invalid\r\n", (unsigned int)len);
     return;
   }
@@ -108,6 +115,15 @@ static void log_frame(const uint8_t *buf, size_t len) {
 // radio callbacks, called from loraTask by Radio_IrqProcess
 static void on_rx_done(const uint8_t *payload, uint8_t size, int8_t rssi,
                        int8_t snr) {
+  // base: only machines in the table are handled
+  // undecodable frames go through, lora-comm drops them
+  Packet p;
+  if (is_base && decode_frame(payload, size, &p) &&
+      MachineTable_GetLocalId(p.header.source) == 0U) {
+    printf("[RX] up=%lu unknown src=%lu dropped\r\n",
+           (unsigned long)fw_millis(), (unsigned long)p.header.source);
+    return;
+  }
   platform_fw_rx_isr(payload, size);
   printf("[RX] up=%lu rssi=%d snr=%d", (unsigned long)fw_millis(), (int)rssi,
          (int)snr);
@@ -163,7 +179,7 @@ int fw_radio_send(const uint8_t *buf, size_t len) {
 }
 
 uint32_t fw_crc32(const uint8_t *buf, size_t len) {
-  return HAL_CRC_Calculate(&hcrc, (uint32_t *)buf, (uint32_t)len);
+  return HwCrc_Calculate(buf, len); // shared with the machine table
 }
 
 // TODO: confirm relay states for each key mode
@@ -288,6 +304,7 @@ static void lora_task(void *argument) {
 }
 
 int LoraApp_Init(void) {
+  is_base = fw_is_base_station();
   return Radio_Init(&radio_dev, &radio_events) == RADIO_OK &&
          Radio_ConfigureLora(&radio_dev, &radio_cfg_dev) == RADIO_OK;
 }
