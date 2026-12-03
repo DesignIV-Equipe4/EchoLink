@@ -26,14 +26,14 @@ extern const radio_lora_config_t radio_cfg_dev;
 #define LOOP_PERIOD_MS 10U
 #define TELEMETRY_PERIOD_MS 30000U
 
-#define STARTER_PORT PWR_IO1_GPIO_Port
-#define STARTER_PIN PWR_IO1_Pin
-#define IGNITION_PORT PWR_IO2_GPIO_Port
-#define IGNITION_PIN PWR_IO2_Pin
-#define HORN_PORT PWR_IO3_GPIO_Port
-#define HORN_PIN PWR_IO3_Pin
-#define BEACON_PORT PWR_IO4_GPIO_Port
-#define BEACON_PIN PWR_IO4_Pin
+#define STARTER_PORT PWR_IO4_GPIO_Port
+#define STARTER_PIN PWR_IO4_Pin
+#define IGNITION_PORT PWR_IO3_GPIO_Port
+#define IGNITION_PIN PWR_IO3_Pin
+#define HORN_PORT PWR_IO2_GPIO_Port
+#define HORN_PIN PWR_IO2_Pin
+#define BEACON_PORT PWR_IO1_GPIO_Port
+#define BEACON_PIN PWR_IO1_Pin
 
 // starting values, most need measuring on hardware
 static const NodeConfig node_cfg = {
@@ -188,12 +188,10 @@ uint16_t fw_engine_rpm(void) { return RPM_UNKNOWN; }
 
 BatteryInfo fw_battery(void) { return BmsMonitor_GetBattery(); }
 
-// TODO: confirm active level
 void fw_horn(int on) {
   HAL_GPIO_WritePin(HORN_PORT, HORN_PIN, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
-// TODO: confirm active level
 void fw_beacon(int on) {
   HAL_GPIO_WritePin(BEACON_PORT, BEACON_PIN,
                     on ? GPIO_PIN_SET : GPIO_PIN_RESET);
