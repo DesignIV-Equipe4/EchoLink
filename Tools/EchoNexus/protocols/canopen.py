@@ -11,17 +11,17 @@ from protocols.error_codes import DecodedErrCode, decode_err_code
 
 RPM_UNKNOWN = 0xFFFF
 
-OUT_KEY_START = 1 << 0
+OUT_STARTER = 1 << 0
 OUT_KEY_ON = 1 << 1
 OUT_HORN = 1 << 2
-OUT_BEACON = 1 << 3
+OUT_WARNING_LIGHT = 1 << 3
 OUT_ALL_MASK = 0x0F
 
 OUTPUT_DEFS: tuple[tuple[int, str, str], ...] = (
-    (OUT_KEY_START, "KEY_START", "START"),
+    (OUT_STARTER, "STARTER", "STARTER"),
     (OUT_KEY_ON, "KEY_ON", "ON"),
     (OUT_HORN, "HORN", "HORN"),
-    (OUT_BEACON, "BEACON", "BCN"),
+    (OUT_WARNING_LIGHT, "WARNING_LIGHT", "WARNING_LIGHT"),
 )
 
 LORA_DIR_TX_BIT = 1 << 7
@@ -132,7 +132,7 @@ class MachineStatePayload:
 
     @property
     def key_start(self) -> bool:
-        return bool(self.outputs & OUT_KEY_START)
+        return bool(self.outputs & OUT_STARTER)
 
     @property
     def key_on(self) -> bool:
@@ -143,8 +143,8 @@ class MachineStatePayload:
         return bool(self.outputs & OUT_HORN)
 
     @property
-    def beacon(self) -> bool:
-        return bool(self.outputs & OUT_BEACON)
+    def warning_light(self) -> bool:
+        return bool(self.outputs & OUT_WARNING_LIGHT)
 
 
 @dataclass

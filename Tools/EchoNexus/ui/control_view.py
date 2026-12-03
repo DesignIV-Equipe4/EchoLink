@@ -161,7 +161,7 @@ class ControlView(QWidget):
         hl.addLayout(mid)
         lay.addWidget(hero)
 
-        # Carte Sorties fonctionnelles (KEY_START, KEY_ON, HORN, BEACON)
+        # Carte Sorties fonctionnelles (STARTER, KEY_ON, HORN, WARNING_LIGHT)
         out_card = QFrame(objectName="Card")
         ol = QVBoxLayout(out_card)
         ol.setContentsMargins(18, 14, 18, 16)

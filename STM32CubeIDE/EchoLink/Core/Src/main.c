@@ -31,6 +31,7 @@
 #include "Systems/error_log.h"
 #include "Comm/lora_app.h"
 #include "../LoraComm/platform_fw.h"
+#include "Comm/can_app.h"
 #include <string.h>
 #include <stdio.h>
 /* USER CODE END Includes */
@@ -237,13 +238,14 @@ int main(void)
   err_log_rtc_fn_t rtc_fn = is_base ? BaseRtc_GetEpoch : NULL;
   ErrLog_Init(is_base, local_id, rtc_fn);
 
-  ISOW1044_Init(&isow1044_dev);
-  BMS_Init(&bms_dev);
-
   // radio init + config
   // TODO: check if we want radio_dev and radio_cfg_dev to be in lora_app?
-  if (!LoraApp_Init()) {
+  if(!LoraApp_Init()) {
     Error_Handler();
+  }
+
+  if(CanApp_Init() != BMS_OK) {
+	Error_Handler();
   }
 
   HAL_LPTIM_PWM_Start(&hlptim2, 47999, 16000); // 1s on - 0.5s off
@@ -277,7 +279,14 @@ int main(void)
   /* add threads, ... */
   LoraApp_Start();
   if (!is_base) {
+	if(BMS_Init(&bms_dev) != BMS_OK) {
+		Error_Handler();
+	}
     BmsMonitor_Start(&bms_dev); // only machines have a BMS
+  }
+
+  if(!CanApp_Start()) {
+	  Error_Handler();
   }
   /* USER CODE END RTOS_THREADS */
 
@@ -336,9 +345,7 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
-    //Error_Handler();
-    HAL_RCC_DeInit();
-	SystemClock_ConfigHSI();
+    Error_Handler();
   }
 
   /** Initializes the CPU, AHB and APB buses clocks

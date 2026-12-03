@@ -16,10 +16,10 @@
 #define CANOPEN_EMCY_BASE           0x080U  // STM32 -> PC : Emergency (Error) Messages
 
 /* Bitmasks outputs (TPDO1 / RPDO1 / RPDO2) */
-#define CAN_OUT_KEY_START           (1U << 0U)
+#define CAN_OUT_STARTER           (1U << 0U)
 #define CAN_OUT_KEY_ON              (1U << 1U)
 #define CAN_OUT_HORN                (1U << 2U)
-#define CAN_OUT_BEACON              (1U << 3U)
+#define CAN_OUT_WARNING_LIGHT              (1U << 3U)
 #define CAN_OUT_ALL_MASK            (0x0FU)
 
 // Bit 7 pkt_kind_dir (TPDO2) : 0 = RX LoRa, 1 = TX/Forward LoRa
@@ -35,7 +35,7 @@
 typedef enum {
     CAN_CMD_START   = 0U,   // PAYLOAD_START
     CAN_CMD_STOP    = 1U,   // PAYLOAD_STOP
-    CAN_CMD_IO_SET  = 2U    // Force output states KEY_START / KEY_ON / HORN / BEACON
+    CAN_CMD_IO_SET  = 2U    // Force output states STARTER / KEY_ON / HORN / WARNING_LIGHT
 } echolink_can_cmd_t;
 
 // RPDO1 (4 bytes) : PC A -> STM32 A
@@ -51,7 +51,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  machine_id;      // Mesh node ID (0..255)
     uint8_t  state;           // MachineState (protocol.h)
     uint8_t  status_or_phase; // Base: CmdStatus | Machine: StartPhase
-    uint8_t  outputs;         // Bits 0..3 : KEY_START, KEY_ON, HORN, BEACON
+    uint8_t  outputs;         // Bits 0..3 : STARTER, KEY_ON, HORN, WARNING_LIGHT
     uint16_t rpm;             // RPM_UNKNOWN = 0xFFFF
     int8_t   rssi_dbm;        // Latest RSSI LoRa
     int8_t   snr_db;          // Latest SNR LoRa
@@ -60,7 +60,7 @@ typedef struct __attribute__((packed)) {
 // RPDO2 (4 bytes) : PC B -> STM32 B
 typedef struct __attribute__((packed)) {
     uint16_t rpm;             // RPM (0xFFFF = unknown)
-    uint8_t  outputs;         // Bits 0..3 : real state of KEY_START, KEY_ON, HORN, BEACON
+    uint8_t  outputs;         // Bits 0..3 : real state of STARTER, KEY_ON, HORN, 
     uint8_t  flags;           // Bit 0 : rpm >= threshold
 } can_rpdo2_sim_t;
 
