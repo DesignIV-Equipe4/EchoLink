@@ -27,7 +27,8 @@ typedef struct {
   uint32_t telemetry_period_ms;
   uint32_t ack_timeout_ms;   // base: command not answered -> CMD_NO_ACK
   uint16_t running_rpm;      // rpm >= this with key on means running
-  uint32_t horn_pulse_ms;    // before cranking: on, off, on, off; 0 = no horn
+  uint32_t horn_ms;          // one blast before cranking; 0 = no horn
+  uint32_t start_check_ms;   // max wait for rpm 0 before cranking, then fail
   uint32_t start_attempt_ms; // key held at start; rpm is ignored meanwhile
   uint32_t start_settle_ms;  // key back to on, then wait before checking rpm
   uint8_t start_attempts;    // per round, first try included
@@ -37,7 +38,13 @@ typedef struct {
   uint32_t stop_timeout_ms;
 } NodeConfig;
 
-typedef enum { PHASE_HORN, PHASE_CRANK, PHASE_SETTLE, PHASE_PAUSE } StartPhase;
+typedef enum {
+  PHASE_CHECK, // key on, waiting for rpm 0
+  PHASE_HORN,
+  PHASE_CRANK,
+  PHASE_SETTLE,
+  PHASE_PAUSE
+} StartPhase;
 
 typedef enum { CMD_NONE, CMD_AWAITING_ACK, CMD_ACKED, CMD_NO_ACK } CmdStatus;
 
@@ -86,6 +93,8 @@ typedef struct {
   uint8_t attempt;
   uint8_t round;
   StartPhase phase; // only meaningful while MACHINE_STARTING
+  int blocked;      // rpm was not 0 when about to crank, reset by cranking
+  uint32_t blocked_since_ms;
   uint32_t last_report_ms;
   uint16_t last_error;
   uint16_t last_error_detail;

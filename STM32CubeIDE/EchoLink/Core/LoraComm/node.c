@@ -135,7 +135,33 @@ static void enter_phase(Node *n, StartPhase phase) {
   n->since_ms = now(n);
 }
 
+// horn then crank, but first key on to wake the ECU if rpm is unknown
+static void begin_warning(Node *n) {
+  if (rpm(n) == RPM_UNKNOWN) {
+    n->pf.key_on(n->pf.ctx);
+    enter_phase(n, PHASE_CHECK);
+  } else {
+    enter_phase(n, PHASE_HORN);
+  }
+}
+
+// rpm is not 0, can't crank. returns 1 if the start was given up.
+// NOTE: timer is kept across check / horn loops, so they can't go on forever
+static int start_blocked(Node *n) {
+  if (!n->blocked) {
+    n->blocked = 1;
+    n->blocked_since_ms = now(n);
+  }
+  if (elapsed(n, n->blocked_since_ms) < n->cfg.start_check_ms) {
+    return 0;
+  }
+  n->pf.key_off(n->pf.ctx);
+  set_state(n, MACHINE_START_FAILED, 0);
+  return 1;
+}
+
 static void begin_attempt(Node *n) {
+  n->blocked = 0;
   n->pf.key_start(n->pf.ctx);
   enter_phase(n, PHASE_CRANK);
 }
@@ -155,7 +181,8 @@ static void machine_handle(Node *n, const Packet *p) {
       // restart attempts
       n->attempt = 0;
       n->round = 0;
-      enter_phase(n, PHASE_HORN);
+      n->blocked = 0;
+      begin_warning(n);
       set_state(n, MACHINE_STARTING, ack);
     }
     break;
@@ -177,7 +204,8 @@ static void machine_starting_tick(Node *n, uint16_t r) {
   uint32_t t = elapsed(n, n->since_ms);
 
   // engine now running, don't crank already running
-  if ((n->phase == PHASE_PAUSE || n->phase == PHASE_HORN) &&
+  if ((n->phase == PHASE_CHECK || n->phase == PHASE_PAUSE ||
+       n->phase == PHASE_HORN) &&
       is_engine_running(n)) {
     n->pf.horn(n->pf.ctx, 0);
     set_state(n, MACHINE_RUNNING, 0);
@@ -185,6 +213,14 @@ static void machine_starting_tick(Node *n, uint16_t r) {
   }
 
   switch (n->phase) {
+  case PHASE_CHECK:
+    if (r == 0) {
+      enter_phase(n, PHASE_HORN);
+    } else {
+      // unknown or turning: wait, never crank blind
+      start_blocked(n);
+    }
+    break;
   case PHASE_CRANK:
     if (t >= n->cfg.start_attempt_ms) {
       n->pf.key_on(n->pf.ctx);
@@ -223,21 +259,26 @@ static void machine_starting_tick(Node *n, uint16_t r) {
       break;
     }
     // warn again next try
-    enter_phase(n, PHASE_HORN);
+    begin_warning(n);
+    if (n->phase != PHASE_HORN) {
+      break;
+    }
     t = 0;
   }
   // fallthrough
   case PHASE_HORN:
-    if (t >= 4 * n->cfg.horn_pulse_ms) {
+    if (t >= n->cfg.horn_ms) {
       n->pf.horn(n->pf.ctx, 0);
-      if (is_engine_turning(n)) {
-        // maybe turned on externally
-        enter_phase(n, PHASE_HORN);
+      if (r != 0) {
+        // turning (maybe turned on externally) or reading lost
+        if (!start_blocked(n)) {
+          begin_warning(n);
+        }
         break;
       }
       begin_attempt(n);
     } else {
-      n->pf.horn(n->pf.ctx, (t / n->cfg.horn_pulse_ms) % 2 == 0);
+      n->pf.horn(n->pf.ctx, 1);
     }
     break;
   }
