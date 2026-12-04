@@ -17,9 +17,8 @@ CRANK_RPM = 120  # régime pendant le lancement
 class SimSettings:
     active: bool = False
     start_delay_s: float = 2.0
-    attempts_to_start: int = 2
-    running_rpm: int = 1250
-    fail_rpm: int = 180
+    should_pass: bool = True
+    rpm_threshold: int = 1250
 
 
 class EngineSimulator(QObject):
@@ -62,18 +61,22 @@ class EngineSimulator(QObject):
             self._rpm_stream.stop()
 
     def start(self) -> None:
-        """Lancement : CRANK_RPM pendant le délai, puis régime OK ou échec selon le scénario."""
+        """Simule un démarrage Pass jusqu'au seuil ou un échec en boucle sous le seuil."""
         if self.cranking:
             return
         self._attempts += 1
         self._rpm = CRANK_RPM
         self._elapsed_ms = 0
         self._delay_ms = max(200, int(self.cfg.start_delay_s * 1000))
-        self._status_text = f"DÉMARRAGE (Essai #{self._attempts})"
-        self.event_logged.emit(f"Lancement simulé #{self._attempts} ({self.cfg.start_delay_s:.1f} s)...")
+        if self.cfg.should_pass:
+            self._status_text = "DÉMARRAGE"
+            self.event_logged.emit(f"Démarrage simulé #{self._attempts} vers {self.cfg.rpm_threshold} RPM...")
+        else:
+            self._status_text = "ÉCHEC EN BOUCLE"
+            self.event_logged.emit(f"Échec simulé #{self._attempts} en boucle sous {self.cfg.rpm_threshold} RPM...")
+        self._crank_timer.start()
         self._emit_ui(0)
         self._send_rpm_frame()
-        self._crank_timer.start()
 
     def stop(self) -> None:
         was_turning = self._rpm > 0 or self.cranking
@@ -96,25 +99,30 @@ class EngineSimulator(QObject):
 
     def _on_crank_tick(self) -> None:
         self._elapsed_ms += self._crank_timer.interval()
-        self._emit_ui(min(99, int(self._elapsed_ms * 100 / self._delay_ms)))
-        if self._elapsed_ms >= self._delay_ms:
-            self._crank_timer.stop()
-            self._finish_crank()
+        if self.cfg.should_pass:
+            progress = min(100, int(self._elapsed_ms * 100 / self._delay_ms))
+            fraction = min(1.0, self._elapsed_ms / self._delay_ms)
+            self._rpm = CRANK_RPM + int((self.cfg.rpm_threshold - CRANK_RPM) * fraction)
+            if self._elapsed_ms >= self._delay_ms:
+                self._crank_timer.stop()
+                self._finish_pass()
+            else:
+                self._emit_ui(progress)
+            return
 
-    def _finish_crank(self) -> None:
-        success = self.cfg.attempts_to_start > 0 and self._attempts >= self.cfg.attempts_to_start
-        if success:
-            self._rpm = self.cfg.running_rpm
-            self._status_text = "DÉMARRÉ"
-            self.event_logged.emit(f"Succès simulé (essai #{self._attempts}) -> {self._rpm} RPM.")
-        else:
-            self._rpm = self.cfg.fail_rpm
-            self._status_text = f"ÉCHEC ESSAI #{self._attempts}"
-            self.event_logged.emit(
-                f"Échec simulé ({self._attempts}/{self.cfg.attempts_to_start}) -> {self._rpm} RPM."
-            )
+        cycle_position = (self._elapsed_ms % self._delay_ms) / self._delay_ms
+        cycle_level = 1.0 - abs(2.0 * cycle_position - 1.0)
+        max_rpm = max(0, self.cfg.rpm_threshold - 1)
+        min_rpm = min(CRANK_RPM, max_rpm)
+        self._rpm = min_rpm + int((max_rpm - min_rpm) * cycle_level)
+        self._emit_ui(int(cycle_position * 100))
+
+    def _finish_pass(self) -> None:
+        self._rpm = self.cfg.rpm_threshold
+        self._status_text = "DÉMARRÉ"
+        self.event_logged.emit(f"Succès simulé -> seuil atteint à {self._rpm} RPM.")
         self._send_rpm_frame()
-        self._emit_ui(100 if success else 0)
+        self._emit_ui(100)
 
     def _send_rpm_frame(self) -> None:
         if not self.cfg.active:

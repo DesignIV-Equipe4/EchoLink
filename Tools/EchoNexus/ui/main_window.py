@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.can_bus import CanDevice, scan_innomaker
-from core.manager import EchoLinkManager
+from core.manager import BaseStationInfo, EchoLinkManager
 from protocols.canopen import BITRATES, INNOMAKER_BACKENDS
 from ui.control_view import ControlView
 from ui.debug_view import DebugView
@@ -129,8 +129,20 @@ class MainWindow(QMainWindow):
         self.btn_conn.clicked.connect(self._toggle_conn)
         self.spin_node.valueChanged.connect(self._on_can_id_changed)
         self.mgr.bus.connection_changed.connect(self._on_conn_changed)
+        self.mgr.base_info_updated.connect(self._on_device_role_updated)
         self.mgr.toast.connect(lambda m: self.statusBar().showMessage(m, 4500))
         self.error_view.count_changed.connect(lambda n: self.tabs.setTabText(2, f"Erreurs ({n})"))
+        self._on_device_role_updated(self.mgr.base_info)
+
+    def _on_device_role_updated(self, info: BaseStationInfo) -> None:
+        pairing_index = self.tabs.indexOf(self.pairing_view)
+        if pairing_index < 0:
+            return
+        is_base = info.has_telemetry and info.is_base
+        pairing_was_active = self.tabs.currentWidget() is self.pairing_view
+        self.tabs.setTabEnabled(pairing_index, is_base)
+        if not is_base and pairing_was_active:
+            self.tabs.setCurrentWidget(self.control_view)
 
     def _scan(self) -> None:
         backend = self.cmb_backend.currentText()

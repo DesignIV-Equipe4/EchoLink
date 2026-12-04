@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.manager import EchoLinkManager, MeshNodeInfo
+from core.manager import BaseStationInfo, EchoLinkManager, MeshNodeInfo
 from core.simulator import EEC1_PERIOD_MS, SimSettings
 from protocols.canopen import CmdStatus, MACHINE_TABLE_SIZE, MachineState, OUTPUT_DEFS, RPM_UNKNOWN
 from protocols.j1939 import encode_eec1, rpm_to_raw
@@ -67,6 +67,7 @@ class ControlView(QWidget):
             b.setFixedHeight(32)
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.btn_mode_base.setChecked(True)
+        self.btn_mode_sim.setEnabled(False)
 
         grp = QButtonGroup(self)
         grp.addButton(self.btn_mode_base, 0)
@@ -202,13 +203,13 @@ class ControlView(QWidget):
         self.lbl_sim_rpm = QLabel("0 RPM", objectName="BigMetric")
         self.lbl_sim_pill = QLabel("ARRÊTÉ")
         self.lbl_sim_pill.setStyleSheet(pill_preset("neutral"))
-        self.lbl_sim_attempts = QLabel("Essais : 0", objectName="Muted")
+        self.lbl_sim_attempts = QLabel("Lancements : 0", objectName="Muted")
 
         self.btn_sim_start = QPushButton("  Démarrer moteur", objectName="Primary")
         self.btn_sim_start.setIcon(icon_play("#FFFFFF"))
         self.btn_sim_start.setIconSize(QSize(13, 13))
         self.btn_sim_start.setFixedHeight(40)
-        self.btn_sim_start.setToolTip("Lancement simulé, puis régime OK ou échec selon le scénario.")
+        self.btn_sim_start.setToolTip("Lance la montée vers le seuil ou les transitions d'échec en boucle.")
 
         self.btn_sim_stop = QPushButton("  Arrêter moteur", objectName="Danger")
         self.btn_sim_stop.setIcon(icon_stop("#FFFFFF"))
@@ -261,37 +262,31 @@ class ControlView(QWidget):
         cl.setContentsMargins(18, 14, 18, 16)
         cl.setSpacing(12)
 
-        self.cmb_attempts = QComboBox()
-        self.cmb_attempts.addItem("1 essai (succès direct)", 1)
-        self.cmb_attempts.addItem("2 essais (échec 1er, succès 2e)", 2)
-        self.cmb_attempts.addItem("Échec permanent", 0)
-        self.cmb_attempts.setCurrentIndex(1)
-        self.cmb_attempts.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.cmb_attempts.setMinimumWidth(240)
+        self.cmb_result = QComboBox()
+        self.cmb_result.addItem("Pass", True)
+        self.cmb_result.addItem("Fail", False)
+        self.cmb_result.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        self.cmb_result.setMinimumWidth(120)
 
         self.spin_delay = QDoubleSpinBox()
-        self.spin_delay.setRange(0.2, 15.0)
+        self.spin_delay.setRange(0.2, 30.0)
         self.spin_delay.setSingleStep(0.5)
-        self.spin_delay.setValue(2.0)
+        self.spin_delay.setValue(5.0)
         self.spin_delay.setSuffix(" s")
 
-        self.spin_ok_rpm = QSpinBox()
-        self.spin_ok_rpm.setRange(200, 5000)
-        self.spin_ok_rpm.setValue(1250)
-        self.spin_ok_rpm.setSuffix(" RPM")
-        self.spin_ok_rpm.setToolTip("Régime moteur tournant ; doit dépasser running_rpm du firmware (500).")
-
-        self.spin_fail_rpm = QSpinBox()
-        self.spin_fail_rpm.setRange(0, 2000)
-        self.spin_fail_rpm.setValue(180)
-        self.spin_fail_rpm.setSuffix(" RPM")
-        self.spin_fail_rpm.setToolTip("Régime après un démarrage raté ; sous running_rpm du firmware (500).")
+        self.spin_rpm_threshold = QSpinBox()
+        self.spin_rpm_threshold.setRange(100, 5000)
+        self.spin_rpm_threshold.setValue(450)
+        self.spin_rpm_threshold.setSuffix(" RPM")
+        self.spin_rpm_threshold.setToolTip(
+            "En Pass, le régime atteint puis maintient ce seuil. En Fail, il reste en dessous. "
+            "Le firmware détecte le moteur tournant au-dessus de 500 RPM."
+        )
 
         for lbl, w, stretch in [
-            ("Scénario", self.cmb_attempts, 2),
-            ("Délai", self.spin_delay, 1),
-            ("RPM OK", self.spin_ok_rpm, 1),
-            ("RPM Fail", self.spin_fail_rpm, 1),
+            ("Résultat", self.cmb_result, 1),
+            ("Durée transition / cycle", self.spin_delay, 2),
+            ("RPM seuil", self.spin_rpm_threshold, 1),
         ]:
             w.setFixedHeight(34)
             col = QVBoxLayout()
@@ -313,7 +308,7 @@ class ControlView(QWidget):
         self.btn_sim_start.clicked.connect(self.mgr.sim.start)
         self.btn_sim_stop.clicked.connect(self.mgr.sim.stop)
 
-        for w in [self.cmb_attempts, self.spin_delay, self.spin_ok_rpm, self.spin_fail_rpm]:
+        for w in [self.cmb_result, self.spin_delay, self.spin_rpm_threshold]:
             if hasattr(w, "valueChanged"):
                 w.valueChanged.connect(self._push_sim_settings)
             else:
@@ -321,6 +316,7 @@ class ControlView(QWidget):
 
         self.mgr.bus.connection_changed.connect(lambda ok, _: self._set_controls_enabled(ok))
         self.mgr.bus.connection_changed.connect(lambda _ok, _info: self._refresh_sim_stream())
+        self.mgr.base_info_updated.connect(self._on_device_role_updated)
         self.mgr.node_updated.connect(self._on_node_updated)
         self.mgr.activity_event.connect(self._append_feed)
         self.mgr.sim.event_logged.connect(self._append_feed)
@@ -328,6 +324,7 @@ class ControlView(QWidget):
 
         self._set_controls_enabled(self.mgr.bus.connected)
         self._refresh_targets()
+        self._on_device_role_updated(self.mgr.base_info)
 
     def _target(self) -> int:
         """ID local de la machine choisie, 0 si aucune."""
@@ -353,18 +350,24 @@ class ControlView(QWidget):
 
     def _on_role_changed(self, is_base: bool) -> None:
         self.stack.setCurrentIndex(0 if is_base else 1)
-        # PC B branché sur la machine : elle n'envoie rien, pas de télémétrie base
-        self.base_card.setVisible(is_base)
+        self.base_card.setVisible(True)
         self._push_sim_settings()
+
+    def _on_device_role_updated(self, info: BaseStationInfo) -> None:
+        is_base = not info.has_telemetry or info.is_base
+        self.btn_mode_base.setEnabled(is_base)
+        self.btn_mode_sim.setEnabled(not is_base)
+        selected_button = self.btn_mode_base if is_base else self.btn_mode_sim
+        if not selected_button.isChecked():
+            selected_button.setChecked(True)
 
     def _push_sim_settings(self) -> None:
         self.mgr.sim.apply_settings(
             SimSettings(
                 active=self.btn_mode_sim.isChecked(),
                 start_delay_s=self.spin_delay.value(),
-                attempts_to_start=int(self.cmb_attempts.currentData()),
-                running_rpm=self.spin_ok_rpm.value(),
-                fail_rpm=self.spin_fail_rpm.value(),
+                should_pass=bool(self.cmb_result.currentData()),
+                rpm_threshold=self.spin_rpm_threshold.value(),
             )
         )
         self._refresh_sim_stream()
