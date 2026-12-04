@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Optional, Tuple
 from protocols.error_codes import DecodedErrCode, decode_err_code
+from protocols.j1939 import decode_eec1, id_pgn, id_sa
 
 
 RPM_UNKNOWN = 0xFFFF
@@ -74,7 +75,7 @@ class CobIdBase(IntEnum):
     TPDO1 = 0x180
     RPDO1 = 0x200
     TPDO2 = 0x280
-    RPDO2 = 0x300
+    # 0x300 (RPDO2) libre : le régime arrive de l'ECU en J1939 EEC1
     TPDO3 = 0x380
     RPDO3 = 0x400
     TPDO4 = 0x480
@@ -173,13 +174,6 @@ class MachineStatePayload:
 
 
 @dataclass
-class SimReplyPayload:
-    rpm: int
-    outputs: int
-    above_threshold: bool
-
-
-@dataclass
 class LoraDebugPayload:
     src_id: int
     dst_id: int
@@ -243,6 +237,11 @@ class DecodedFrame:
     raw: bytes
     payload: Optional[Any]
     summary: str
+    extended: bool = False  # identifiant 29 bits (J1939)
+
+    @property
+    def id_text(self) -> str:
+        return f"0x{self.arb_id:08X}" if self.extended else f"0x{self.arb_id:03X}"
 
 @dataclass
 class EmcyLogPayload:
@@ -286,12 +285,6 @@ def encode_rpdo1(node_id: int, cmd: CanCommand, target_id: int, out_mask: int = 
     )
 
 
-def encode_rpdo2(node_id: int, rpm: int, outputs: int, above_threshold: bool) -> Tuple[int, bytes]:
-    return cob_id(CobIdBase.RPDO2, node_id), struct.pack(
-        "<HBB", rpm & 0xFFFF, outputs & OUT_ALL_MASK, 1 if above_threshold else 0
-    )
-
-
 def encode_rpdo3(node_id: int, cmd: TableCmd, local_id: int = 0, machine_id: int = 0) -> Tuple[int, bytes]:
     return cob_id(CobIdBase.RPDO3, node_id), struct.pack(
         "<BBI", int(cmd), local_id & 0xFF, machine_id & 0xFFFFFFFF
@@ -314,8 +307,21 @@ def _enum(cls, val: int):
         return val
 
 
-def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[float] = None) -> DecodedFrame:
+def decode_j1939(arb_id: int, data: bytes, direction: str, now: float) -> DecodedFrame:
+    sa = id_sa(arb_id)
+    p = decode_eec1(arb_id, data)
+    if p is not None:
+        summary = f"EEC1 régime {p.rpm_text} (brut 0x{p.raw:04X}) | SA 0x{sa:02X}"
+        return DecodedFrame(now, direction, arb_id, "EEC1", sa, data, p, summary, extended=True)
+    summary = f"PGN 0x{id_pgn(arb_id):05X} SA 0x{sa:02X} | {data.hex(' ').upper()}"
+    return DecodedFrame(now, direction, arb_id, "J1939", sa, data, None, summary, extended=True)
+
+
+def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[float] = None,
+                 extended: bool = False) -> DecodedFrame:
     now = ts if ts is not None else time.time()
+    if extended:
+        return decode_j1939(arb_id, data, direction, now)
     base, node_id = arb_id & 0x780, arb_id & 0x07F
     n = len(data)
 
@@ -341,12 +347,6 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
             st_txt = f"PERDU, dernier état {st_txt}"
         summary = f"Mesh#{mid} {st_txt} ({sp_txt}) | {rpm_txt} | [{fmt_outputs(outs, active_only=True)}] | {rssi}dBm/{snr:+d}dB"
         return DecodedFrame(now, direction, arb_id, "TPDO1", node_id, data, p, summary)
-
-    if base == CobIdBase.RPDO2 and n == 4:
-        rpm, outs, flg = struct.unpack("<HBB", data)
-        p = SimReplyPayload(rpm, outs & OUT_ALL_MASK, bool(flg & 1))
-        rpm_txt = "UNKNOWN" if rpm == RPM_UNKNOWN else f"{rpm} RPM"
-        return DecodedFrame(now, direction, arb_id, "RPDO2", node_id, data, p, f"Sim -> {rpm_txt} | [{fmt_outputs(outs, active_only=True)}]")
 
     if base == CobIdBase.TPDO2 and n == 8:
         src, dst, kd, sf_ttl, rssi, snr, pwr, drop = struct.unpack("<BBBBbbbB", data)

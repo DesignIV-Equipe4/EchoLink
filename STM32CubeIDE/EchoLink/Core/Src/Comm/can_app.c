@@ -48,7 +48,6 @@ static osMessageQueueId_t can_rx_queue    = NULL;
 static osMessageQueueId_t can_tx_queue    = NULL;
 
 static can_app_rpdo1_cb_t     rpdo1_cb     = NULL;
-static can_app_rpdo2_cb_t     rpdo2_cb     = NULL;
 static can_app_telemetry_cb_t telemetry_cb = NULL;
 
 // false: no transceiver / bus, CAN stays off and sends fail
@@ -159,14 +158,6 @@ static void CanApp_HandleRpdo1(const can_app_frame_t *frame) {
     }
 }
 
-static void CanApp_HandleRpdo2(const can_app_frame_t *frame) {
-    if((rpdo2_cb != NULL) && (frame->dlc == sizeof(can_rpdo2_sim_t))) {
-        can_rpdo2_sim_t sim;
-        memcpy(&sim, frame->data, sizeof(sim));
-        rpdo2_cb(&sim);
-    }
-}
-
 static void CanApp_DrainTxQueue(void) {
     can_tx_frame_t tx_frame;
 
@@ -220,7 +211,7 @@ static void CanApp_Task(void *argument) {
 }
 
 
-uint8_t CanApp_Init(void) {
+uint8_t CanApp_Init(bool is_base) {
     isow1044_error_t err = ISOW1044_Init(&isow1044_dev);
     if(err != ISOW1044_OK) {
         // board runs without CAN (e.g. no ISOW1044 fitted)
@@ -231,7 +222,9 @@ uint8_t CanApp_Init(void) {
     }
 
     can_ready = true;
-    ErrLog_RegisterSink(CanApp_ErrorLogSink);
+    if(is_base) {
+        ErrLog_RegisterSink(CanApp_ErrorLogSink);
+    }
 
     return ISOW1044_OK;
 }
@@ -261,13 +254,6 @@ void CanApp_RegisterRpdo1Cb(can_app_rpdo1_cb_t cb) {
         (void)CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_RPDO1_BASE), 0x7FFU, CanApp_HandleRpdo1);
     }
     rpdo1_cb = cb;
-}
-
-void CanApp_RegisterRpdo2Cb(can_app_rpdo2_cb_t cb) {
-    if(rpdo2_cb == NULL) {
-        (void)CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_RPDO2_BASE), 0x7FFU, CanApp_HandleRpdo2);
-    }
-    rpdo2_cb = cb;
 }
 
 void CanApp_RegisterTelemetryCb(can_app_telemetry_cb_t cb) {

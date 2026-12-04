@@ -105,29 +105,30 @@ class CanBus(QObject):
             self._bus = None
         self.connection_changed.emit(False, "Déconnecté")
 
-    def send(self, arb_id: int, data: bytes) -> bool:
+    def send(self, arb_id: int, data: bytes, extended: bool = False) -> bool:
         if not self.connected or not self._bus:
             self.error_occurred.emit("Dongle USB-CAN non connecté.")
             return False
         try:
-            msg = can.Message(arbitration_id=arb_id, data=data, is_extended_id=False)
+            msg = can.Message(arbitration_id=arb_id, data=data, is_extended_id=extended)
             with self._lock:
                 self._bus.send(msg)
-            self.frame_received.emit(decode_frame(arb_id, bytes(data), "TX", time.time()))
+            self.frame_received.emit(decode_frame(arb_id, bytes(data), "TX", time.time(), extended))
             return True
         except Exception as exc:
-            self.error_occurred.emit(f"Erreur TX 0x{arb_id:03X} : {exc}")
+            id_txt = f"0x{arb_id:08X}" if extended else f"0x{arb_id:03X}"
+            self.error_occurred.emit(f"Erreur TX {id_txt} : {exc}")
             return False
 
     def _rx_loop(self) -> None:
         while self._running and self._bus:
             try:
                 msg = self._bus.recv(timeout=0.05)
-                if msg is None or msg.is_extended_id:
+                if msg is None or msg.is_error_frame or msg.is_remote_frame:
                     continue
                 # heure PC à la réception : msg.timestamp n'est pas une heure unix
                 # (candle : compteur matériel ou time.monotonic(), gs_usb : compteur du dongle)
-                frame = decode_frame(msg.arbitration_id, bytes(msg.data), "RX", time.time())
+                frame = decode_frame(msg.arbitration_id, bytes(msg.data), "RX", time.time(), msg.is_extended_id)
                 self.frame_received.emit(frame)
             except Exception as exc:
                 if self._running:

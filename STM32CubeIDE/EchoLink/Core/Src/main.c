@@ -251,7 +251,7 @@ int main(void)
   }
 
   // not fatal: boards without an ISOW1044 still boot, without CAN
-  (void)CanApp_Init();
+  (void)CanApp_Init(is_base);
 
   HAL_LPTIM_PWM_Start(&hlptim2, 47999, 16000); // 1s on - 0.5s off
 

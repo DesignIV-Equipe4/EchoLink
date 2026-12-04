@@ -232,9 +232,9 @@ class EchoLinkManager(QObject):
                 self._table_timer.start()  # attend la suite de la lecture
         self.machine_table_updated.emit()
 
-    def _send_from_sim(self, arb_id: int, data: bytes) -> None:
+    def _send_from_sim(self, arb_id: int, data: bytes, extended: bool) -> None:
         if self.bus.connected:
-            self.bus.send(arb_id, data)
+            self.bus.send(arb_id, data, extended)
 
     def _get_node(self, mesh_id: int) -> MeshNodeInfo:
         if mesh_id not in self.nodes:
@@ -252,8 +252,6 @@ class EchoLinkManager(QObject):
         p = frame.payload
 
         if isinstance(p, MachineStatePayload):
-            self.sim.on_stm32_state(p, frame.node_id)
-
             node = self._get_node(p.machine_id)
             prev = (node.state, node.cmd_status, node.lost, node.last_seen)
             node.lost = p.lost

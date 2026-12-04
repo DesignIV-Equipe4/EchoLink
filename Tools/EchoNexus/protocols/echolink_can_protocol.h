@@ -4,14 +4,14 @@
 #include <stdint.h>
 
 #define CAN_PROTOCOL_VERSION_MAJOR  1U
-#define CAN_PROTOCOL_VERSION_MINOR  4U
+#define CAN_PROTOCOL_VERSION_MINOR  5U
 #define CAN_PROTOCOL_VERSION_PATCH  0U
 
 // CANopen CiA 301 Base COB-IDs (StdId = Base + local_node_id [1..127])
 #define CANOPEN_TPDO1_BASE          0x180U  // STM32 -> PC : Machine / Outputs / Verdict
 #define CANOPEN_RPDO1_BASE          0x200U  // PC A -> STM32 A : Mesh Commands
 #define CANOPEN_TPDO2_BASE          0x280U  // STM32 -> PC : LoRa Packet Debug
-#define CANOPEN_RPDO2_BASE          0x300U  // PC B -> STM32 B : RPM & Outputs
+// 0x300 (RPDO2) free: engine RPM now comes from the ECU as J1939 EEC1, see below
 #define CANOPEN_TPDO3_BASE          0x380U  // STM32 -> PC : Local Base Station Info
 #define CANOPEN_RPDO3_BASE          0x400U  // PC -> STM32 base : Machine table command
 #define CANOPEN_TPDO4_BASE          0x480U  // STM32 base -> PC : Machine table entry / reply
@@ -23,7 +23,7 @@
 // local id 0 = base, machine id 0 = empty slot
 #define CAN_TABLE_SIZE              16U
 
-/* Bitmasks outputs (TPDO1 / RPDO1 / RPDO2) */
+/* Bitmasks outputs (TPDO1 / RPDO1) */
 #define CAN_OUT_STARTER             (1U << 0U)
 #define CAN_OUT_KEY_ON              (1U << 1U)
 #define CAN_OUT_HORN                (1U << 2U)
@@ -100,13 +100,6 @@ typedef struct __attribute__((packed)) {
     int8_t   snr_db;          // Latest SNR LoRa
 } can_tpdo1_state_t;
 
-// RPDO2 (4 bytes) : PC B -> STM32 B
-typedef struct __attribute__((packed)) {
-    uint16_t rpm;             // RPM (0xFFFF = unknown)
-    uint8_t  outputs;         // Bits 0..3 : real state of STARTER, KEY_ON, HORN, WARNING_LIGHT
-    uint8_t  flags;           // Bit 0 : rpm >= threshold
-} can_rpdo2_sim_t;
-
 // TPDO2 (8 bytes) : STM32 -> PC (LoRa Debug Mesh)
 typedef struct __attribute__((packed)) {
     uint8_t src_id;           // PacketHeader.source (0..255)
@@ -149,9 +142,23 @@ typedef struct __attribute__((packed)) {
     uint32_t rtc_epoch;       // PC time, unix seconds UTC (2000..2099)
 } can_rpdo4_rtc_set_t;
 
+// J1939 (29-bit ids) : engine ECU -> STM32 machine (PC B simulates the ECU)
+// id = priority (3 bits) << 26 | PGN (18 bits) << 8 | source address
+#define J1939_ID_PGN(id)            (((id) >> 8U) & 0x3FFFFU)  // PDU2 only (PF >= 240)
+#define J1939_ID_SA(id)             ((id) & 0xFFU)
+#define J1939_ID_PGN_MASK           (0x3FFFFU << 8U)           // any priority / source
+
+// EEC1, PGN 61444 (0xF004), 8 bytes, priority 3, engine #1 SA 0x00
+// only SPN 190 engine speed is used: bytes 3..4 (from 0), little endian,
+// 0.125 rpm/bit, 0..0xFAFF valid, 0xFExx error, 0xFFxx not available
+#define J1939_PGN_EEC1              0xF004U
+#define J1939_EEC1_DLC              8U
+#define J1939_EEC1_SPEED_BYTE       3U
+#define J1939_EEC1_SPEED_DIV        8U      // raw / 8 = rpm
+#define J1939_RAW16_VALID_MAX       0xFAFFU
+
 _Static_assert(sizeof(can_rpdo1_cmd_t) == 4U, "RPDO1 size mismatch");
 _Static_assert(sizeof(can_tpdo1_state_t) == 8U, "TPDO1 size mismatch");
-_Static_assert(sizeof(can_rpdo2_sim_t) == 4U, "RPDO2 size mismatch");
 _Static_assert(sizeof(can_tpdo2_lora_debug_t) == 8U, "TPDO2 size mismatch");
 _Static_assert(sizeof(can_tpdo3_base_info_t) == 8U, "TPDO3 size mismatch");
 _Static_assert(sizeof(can_emcy_log_t) == 8U, "EMCY size mismatch");

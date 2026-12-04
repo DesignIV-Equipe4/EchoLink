@@ -367,9 +367,42 @@ void fw_key_off(void) {
   HAL_GPIO_WritePin(IGNITION_PORT, IGNITION_PIN, GPIO_PIN_RESET);
 }
 
-// TODO: replace with reading from J1939 on CAN1
-// TODO: unknown on long time no J1939, save for non-block reading otherwise
-uint16_t fw_engine_rpm(void) { return RPM_UNKNOWN; }
+//
+// machine: engine speed from the ECU, J1939 EEC1
+//
+
+// no EEC1 for this long = RPM_UNKNOWN (ECU off, sends every 10..50 ms)
+#define ENGINE_RPM_STALE_MS 1000U
+
+// written by canTask, read by loraTask
+static uint16_t ecu_rpm = RPM_UNKNOWN;
+static uint32_t ecu_rpm_ms; // fw_millis() of the last EEC1
+
+// canTask: EEC1 from any source address (one engine per machine)
+static void on_can_eec1(const can_app_frame_t *frame) {
+  if (frame->dlc < J1939_EEC1_DLC) {
+    return;
+  }
+  const uint8_t *d = &frame->data[J1939_EEC1_SPEED_BYTE];
+  uint16_t raw = (uint16_t)(d[0] | ((uint16_t)d[1] << 8U));
+  // error / not available: the ECU is up but can't tell
+  uint16_t rpm = raw <= J1939_RAW16_VALID_MAX
+                     ? (uint16_t)(raw / J1939_EEC1_SPEED_DIV)
+                     : RPM_UNKNOWN;
+  taskENTER_CRITICAL();
+  ecu_rpm = rpm;
+  ecu_rpm_ms = fw_millis();
+  taskEXIT_CRITICAL();
+}
+
+uint16_t fw_engine_rpm(void) {
+  taskENTER_CRITICAL();
+  uint16_t rpm = ecu_rpm;
+  uint32_t at = ecu_rpm_ms;
+  taskEXIT_CRITICAL();
+  return (uint32_t)(fw_millis() - at) < ENGINE_RPM_STALE_MS ? rpm
+                                                            : RPM_UNKNOWN;
+}
 
 BatteryInfo fw_battery(void) { return BmsMonitor_GetBattery(); }
 
@@ -534,6 +567,9 @@ void LoraApp_Start(void) {
 
   if (!fw_is_base_station()) {
     ErrLog_RegisterSink(forward_error);
+    // engine speed from the ECU (before CanApp_Start)
+    (void)CanApp_RegisterRxHandler(true, (uint32_t)J1939_PGN_EEC1 << 8U,
+                                   J1939_ID_PGN_MASK, on_can_eec1);
   } else {
     // EchoNexus START / STOP -> LoRa, state -> EchoNexus (before CanApp_Start)
     CanApp_RegisterRpdo1Cb(on_can_command);

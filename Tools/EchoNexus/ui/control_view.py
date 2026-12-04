@@ -22,8 +22,9 @@ from PySide6.QtWidgets import (
 )
 
 from core.manager import EchoLinkManager, MeshNodeInfo
-from core.simulator import SimSettings
+from core.simulator import EEC1_PERIOD_MS, SimSettings
 from protocols.canopen import CmdStatus, MACHINE_TABLE_SIZE, MachineState, OUTPUT_DEFS, RPM_UNKNOWN
+from protocols.j1939 import encode_eec1, rpm_to_raw
 from ui.base_info_card import BaseInfoCard
 from ui.icons import icon_play, icon_reset, icon_stop
 from ui.theme import pill_preset
@@ -44,7 +45,6 @@ class ControlView(QWidget):
         super().__init__(parent)
         self.mgr = mgr
         self._out_buttons: list[tuple[int, str, QPushButton]] = []
-        self._sim_out_pills: list[tuple[int, str, QLabel]] = []
         self._build_ui()
         self._connect_signals()
 
@@ -204,16 +204,31 @@ class ControlView(QWidget):
         self.lbl_sim_pill.setStyleSheet(pill_preset("neutral"))
         self.lbl_sim_attempts = QLabel("Essais : 0", objectName="Muted")
 
-        self.btn_sim_reset = QPushButton("  Réinitialiser")
+        self.btn_sim_start = QPushButton("  Démarrer moteur", objectName="Primary")
+        self.btn_sim_start.setIcon(icon_play("#FFFFFF"))
+        self.btn_sim_start.setIconSize(QSize(13, 13))
+        self.btn_sim_start.setFixedHeight(40)
+        self.btn_sim_start.setToolTip("Lancement simulé, puis régime OK ou échec selon le scénario.")
+
+        self.btn_sim_stop = QPushButton("  Arrêter moteur", objectName="Danger")
+        self.btn_sim_stop.setIcon(icon_stop("#FFFFFF"))
+        self.btn_sim_stop.setIconSize(QSize(12, 12))
+        self.btn_sim_stop.setFixedHeight(40)
+        self.btn_sim_stop.setToolTip("Régime à 0 RPM.")
+
+        self.btn_sim_reset = QPushButton(objectName="IconBtn")
         self.btn_sim_reset.setIcon(icon_reset("#E5E7EB"))
-        self.btn_sim_reset.setIconSize(QSize(14, 14))
-        self.btn_sim_reset.setFixedHeight(34)
+        self.btn_sim_reset.setIconSize(QSize(15, 15))
+        self.btn_sim_reset.setFixedSize(40, 40)
+        self.btn_sim_reset.setToolTip("Réinitialiser : 0 RPM, compteur d'essais à 0.")
 
         top.addWidget(self.lbl_sim_rpm)
         top.addSpacing(6)
         top.addWidget(self.lbl_sim_pill)
         top.addWidget(self.lbl_sim_attempts)
         top.addStretch()
+        top.addWidget(self.btn_sim_start)
+        top.addWidget(self.btn_sim_stop)
         top.addWidget(self.btn_sim_reset)
         hl.addLayout(top)
 
@@ -222,16 +237,22 @@ class ControlView(QWidget):
         self.sim_progress.setTextVisible(False)
         hl.addWidget(self.sim_progress)
 
-        # 4 voyants des 4 pins de sortie
-        pills_row = QHBoxLayout()
-        pills_row.setSpacing(8)
-        for bit, name, _ in OUTPUT_DEFS:
-            p = QLabel(f"{name}: OFF")
-            p.setStyleSheet(pill_preset("muted"))
-            self._sim_out_pills.append((bit, name, p))
-            pills_row.addWidget(p)
-        pills_row.addStretch()
-        hl.addLayout(pills_row)
+        # trame envoyée en continu au STM32 machine (rien n'est lu en retour)
+        info_row = QHBoxLayout()
+        info_row.setSpacing(8)
+        self.lbl_sim_stream = QLabel("EEC1 : INACTIF")
+        self.lbl_sim_stream.setStyleSheet(pill_preset("muted"))
+        info_row.addWidget(self.lbl_sim_stream)
+        info_row.addStretch()
+        eec1_id, _ = encode_eec1(0)
+        self.lbl_sim_j1939 = QLabel(objectName="Muted")
+        self.lbl_sim_j1939.setToolTip(
+            "ECU simulé : J1939 EEC1 (PGN 0xF004), régime SPN 190 en 0,125 rpm/bit.\n"
+            "Le STM32 machine passe le régime à inconnu après 1 s sans EEC1.")
+        self._eec1_head = f"J1939 EEC1 · ID 0x{eec1_id:08X} · {1000 // EEC1_PERIOD_MS} Hz"
+        self.lbl_sim_j1939.setText(f"{self._eec1_head} · brut 0x{rpm_to_raw(0):04X}")
+        info_row.addWidget(self.lbl_sim_j1939)
+        hl.addLayout(info_row)
         lay.addWidget(hero)
 
         # Carte paramètres
@@ -254,25 +275,21 @@ class ControlView(QWidget):
         self.spin_delay.setValue(2.0)
         self.spin_delay.setSuffix(" s")
 
-        self.spin_thresh = QSpinBox()
-        self.spin_thresh.setRange(100, 5000)
-        self.spin_thresh.setValue(600)
-        self.spin_thresh.setSuffix(" RPM")
-
         self.spin_ok_rpm = QSpinBox()
         self.spin_ok_rpm.setRange(200, 5000)
         self.spin_ok_rpm.setValue(1250)
         self.spin_ok_rpm.setSuffix(" RPM")
+        self.spin_ok_rpm.setToolTip("Régime moteur tournant ; doit dépasser running_rpm du firmware (500).")
 
         self.spin_fail_rpm = QSpinBox()
         self.spin_fail_rpm.setRange(0, 2000)
         self.spin_fail_rpm.setValue(180)
         self.spin_fail_rpm.setSuffix(" RPM")
+        self.spin_fail_rpm.setToolTip("Régime après un démarrage raté ; sous running_rpm du firmware (500).")
 
         for lbl, w, stretch in [
             ("Scénario", self.cmb_attempts, 2),
             ("Délai", self.spin_delay, 1),
-            ("Seuil", self.spin_thresh, 1),
             ("RPM OK", self.spin_ok_rpm, 1),
             ("RPM Fail", self.spin_fail_rpm, 1),
         ]:
@@ -293,14 +310,17 @@ class ControlView(QWidget):
         self.cmb_target.currentIndexChanged.connect(self._on_target_changed)
         self.mgr.machine_table_updated.connect(self._refresh_targets)
         self.btn_sim_reset.clicked.connect(self.mgr.sim.reset)
+        self.btn_sim_start.clicked.connect(self.mgr.sim.start)
+        self.btn_sim_stop.clicked.connect(self.mgr.sim.stop)
 
-        for w in [self.cmb_attempts, self.spin_delay, self.spin_thresh, self.spin_ok_rpm, self.spin_fail_rpm]:
+        for w in [self.cmb_attempts, self.spin_delay, self.spin_ok_rpm, self.spin_fail_rpm]:
             if hasattr(w, "valueChanged"):
                 w.valueChanged.connect(self._push_sim_settings)
             else:
                 w.currentIndexChanged.connect(self._push_sim_settings)
 
         self.mgr.bus.connection_changed.connect(lambda ok, _: self._set_controls_enabled(ok))
+        self.mgr.bus.connection_changed.connect(lambda _ok, _info: self._refresh_sim_stream())
         self.mgr.node_updated.connect(self._on_node_updated)
         self.mgr.activity_event.connect(self._append_feed)
         self.mgr.sim.event_logged.connect(self._append_feed)
@@ -333,20 +353,31 @@ class ControlView(QWidget):
 
     def _on_role_changed(self, is_base: bool) -> None:
         self.stack.setCurrentIndex(0 if is_base else 1)
+        # PC B branché sur la machine : elle n'envoie rien, pas de télémétrie base
+        self.base_card.setVisible(is_base)
         self._push_sim_settings()
 
     def _push_sim_settings(self) -> None:
         self.mgr.sim.apply_settings(
             SimSettings(
                 active=self.btn_mode_sim.isChecked(),
-                canopen_node_id=self.mgr.local_can_id,
                 start_delay_s=self.spin_delay.value(),
                 attempts_to_start=int(self.cmb_attempts.currentData()),
-                rpm_threshold=self.spin_thresh.value(),
                 running_rpm=self.spin_ok_rpm.value(),
                 fail_rpm=self.spin_fail_rpm.value(),
             )
         )
+        self._refresh_sim_stream()
+
+    def _refresh_sim_stream(self) -> None:
+        if not self.btn_mode_sim.isChecked():
+            text, preset = "EEC1 : INACTIF", "muted"
+        elif not self.mgr.bus.connected:
+            text, preset = "EEC1 : CAN DÉCONNECTÉ", "warn"
+        else:
+            text, preset = "EEC1 : EN ÉMISSION", "success"
+        self.lbl_sim_stream.setText(text)
+        self.lbl_sim_stream.setStyleSheet(pill_preset(preset))
 
     def sync_local_can_id(self) -> None:
         self._push_sim_settings()
@@ -423,18 +454,15 @@ class ControlView(QWidget):
             btn.setText(f"{name}\n{'ON' if is_on else 'OFF'}")
             btn.blockSignals(False)
 
-    def _on_sim_updated(self, status: str, rpm: int, attempts: int, pct: int, outputs: int) -> None:
+    def _on_sim_updated(self, status: str, rpm: int, attempts: int, pct: int, cranking: bool) -> None:
         self.lbl_sim_rpm.setText(f"{rpm} RPM")
         self.lbl_sim_pill.setText(status)
         preset = "success" if "DÉMARRÉ" in status else ("danger" if "ÉCHEC" in status else ("warn" if "DÉMARRAGE" in status else "neutral"))
         self.lbl_sim_pill.setStyleSheet(pill_preset(preset))
         self.lbl_sim_attempts.setText(f"Essais : {attempts}")
         self.sim_progress.setValue(pct)
-
-        for bit, name, lbl in self._sim_out_pills:
-            on = bool(outputs & bit)
-            lbl.setText(f"{name}: {'ON' if on else 'OFF'}")
-            lbl.setStyleSheet(pill_preset("success_bright" if on else "muted"))
+        self.lbl_sim_j1939.setText(f"{self._eec1_head} · brut 0x{rpm_to_raw(rpm):04X}")
+        self.btn_sim_start.setEnabled(not cranking)
 
     def _append_feed(self, msg: str) -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")

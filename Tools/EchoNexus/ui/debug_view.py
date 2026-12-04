@@ -84,13 +84,13 @@ CAN_COLS = [
     LogColumn("Heure PC", 96),
     LogColumn("RTC base", 72),
     LogColumn("Dir", 44),
-    LogColumn("COB-ID", 66),
-    LogColumn("PDO", 64),
+    LogColumn("ID CAN", 92),
+    LogColumn("Type", 64),
     LogColumn("Nœud (local · machine)", 170),
     LogColumn("Hex", 200, centered=False),
     LogColumn("Décodage", 0, centered=False),
 ]
-CAN_FILTERS = ["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO3", "TIME", "RPDO3", "TPDO4", "RPDO4", "HB", "RAW"]
+CAN_FILTERS = ["TOUS", "EMCY", "RPDO1", "TPDO1", "TPDO3", "TIME", "RPDO3", "TPDO4", "RPDO4", "HB", "EEC1", "J1939", "RAW"]
 
 
 class LogPanel(QFrame):
@@ -269,7 +269,7 @@ class DebugView(QWidget):
 
         # ---- Trafic CANopen ----
         self.can_log = LogPanel(
-            "Trafic CANopen", CAN_COLS, CAN_FILTERS,
+            "Trafic CAN (CANopen & J1939)", CAN_COLS, CAN_FILTERS,
             "Filtrer (ex: 0x181, #1, 0x1234ABCD)...", "echolink_canopen.csv")
         splitter.addWidget(self.can_log)
 
@@ -350,7 +350,7 @@ class DebugView(QWidget):
             fmt_time(f.timestamp, ms=True),
             rtc,
             f.direction,
-            f"0x{f.arb_id:03X}",
+            f.id_text,
             f.service,
             self._frame_nodes(f),
             f.raw.hex(" ").upper(),
@@ -369,6 +369,8 @@ class DebugView(QWidget):
             return lbl(p.local_mesh_id)
         if isinstance(p, EmcyLogPayload):
             return lbl(p.source_node_id)
+        if f.extended:
+            return f"ECU · SA 0x{f.node_id:02X}"
         if isinstance(p, (TableCmdPayload, TableEntryPayload)):
             # CLEAR, et la requête READ (ses réponses portent chacune un emplacement)
             if p.cmd == TableCmd.CLEAR or (isinstance(p, TableCmdPayload) and p.cmd == TableCmd.READ):
