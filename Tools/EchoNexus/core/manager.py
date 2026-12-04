@@ -271,7 +271,7 @@ class EchoLinkManager(QObject):
                 node.last_error_code = 0
                 node.last_error_text = ""
             self.node_updated.emit(node)
-            # base : TPDO1 chaque seconde, fil d'activité seulement sur changement
+            # base : TPDO1 sur changement + renvoi complet à la connexion (RPDO4) ; fil seulement si état changé
             if prev[3] == 0.0 or prev[:3] != (node.state, node.cmd_status, node.lost):
                 self.activity_event.emit(f"{self.node_label(p.machine_id)} : {frame.summary}")
 

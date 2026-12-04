@@ -162,14 +162,24 @@ static void send_time_frame(void) {
   (void)CanApp_SendPdo(CANOPEN_TIME_BASE, &t, sizeof(t));
 }
 
-// canTask, every 100 ms: TPDO1 per known machine, TPDO3, TIME, every 1 s
+// last TPDO1 sent per local id, canTask only
+static can_tpdo1_state_t tpdo1_sent[CAN_TABLE_SIZE];
+static uint8_t tpdo1_valid[CAN_TABLE_SIZE];
+
+// next telemetry tick sends every TPDO1, changed or not (EchoNexus connected)
+static void tpdo1_resend_all(void) {
+  memset(tpdo1_valid, 0, sizeof(tpdo1_valid));
+}
+
+// canTask, every 100 ms: TPDO1 per known machine when it changed
+// (LoRa report, command status, lost), TPDO3 + TIME every 1 s
 static void on_can_telemetry(void) {
   static uint32_t last_ms;
   uint32_t now = osKernelGetTickCount();
-  if (now - last_ms < CAN_TELEMETRY_PERIOD_MS) {
-    return;
+  int periodic = now - last_ms >= CAN_TELEMETRY_PERIOD_MS;
+  if (periodic) {
+    last_ms = now;
   }
-  last_ms = now;
 
   uint8_t heard = 0U;
   for (uint8_t local = 1U; local <= CAN_TABLE_SIZE; local++) {
@@ -207,7 +217,19 @@ static void on_can_telemetry(void) {
         .rssi_dbm = link_rssi[local - 1U],
         .snr_db = link_snr[local - 1U],
     };
-    (void)CanApp_SendTpdo1(&f);
+    uint8_t i = local - 1U;
+    if (tpdo1_valid[i] && memcmp(&f, &tpdo1_sent[i], sizeof(f)) == 0) {
+      continue;
+    }
+    // not sent (TX mailbox full): retried on the next tick
+    if (CanApp_SendTpdo1(&f)) {
+      tpdo1_sent[i] = f;
+      tpdo1_valid[i] = 1U;
+    }
+  }
+
+  if (!periodic) {
+    return;
   }
 
   can_tpdo3_base_info_t info = {
@@ -247,6 +269,7 @@ static void on_can_rtc_set(const can_app_frame_t *frame) {
            (unsigned long)req.rtc_epoch, ok ? "ok" : "failed");
   }
   send_time_frame(); // reply: what the RTC holds now
+  tpdo1_resend_all(); // sent on EchoNexus connection: give it every machine
 }
 
 // radio callbacks, called from loraTask by Radio_IrqProcess
