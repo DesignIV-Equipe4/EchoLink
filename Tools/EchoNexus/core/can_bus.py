@@ -125,7 +125,9 @@ class CanBus(QObject):
                 msg = self._bus.recv(timeout=0.05)
                 if msg is None or msg.is_extended_id:
                     continue
-                frame = decode_frame(msg.arbitration_id, bytes(msg.data), "RX", msg.timestamp or time.time())
+                # heure PC à la réception : msg.timestamp n'est pas une heure unix
+                # (candle : compteur matériel ou time.monotonic(), gs_usb : compteur du dongle)
+                frame = decode_frame(msg.arbitration_id, bytes(msg.data), "RX", time.time())
                 self.frame_received.emit(frame)
             except Exception as exc:
                 if self._running:

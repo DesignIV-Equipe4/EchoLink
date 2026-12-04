@@ -120,11 +120,12 @@ class CmdStatus(IntEnum):
     NO_ACK = 3
 
 
-class StartPhase(IntEnum):
-    HORN = 0
-    CRANK = 1
-    SETTLE = 2
-    PAUSE = 3
+class StartPhase(IntEnum):  # lora-comm node.h
+    CHECK = 0  # contact mis, attente RPM 0 avant de démarrer
+    HORN = 1
+    CRANK = 2
+    SETTLE = 3
+    PAUSE = 4
 
 
 class LoraPayloadKind(IntEnum):
