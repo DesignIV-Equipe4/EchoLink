@@ -355,7 +355,7 @@ uint32_t fw_crc32(const uint8_t *buf, size_t len) {
 
 // TODO: confirm relay states for each key mode
 void fw_key_start(void) {
-  HAL_GPIO_WritePin(IGNITION_PORT, IGNITION_PIN, GPIO_PIN_SET);
+  HAL_GPIO_WritePin(IGNITION_PORT, IGNITION_PIN, GPIO_PIN_RESET);
   HAL_GPIO_WritePin(STARTER_PORT, STARTER_PIN, GPIO_PIN_SET);
 }
 

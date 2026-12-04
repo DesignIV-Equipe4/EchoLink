@@ -187,6 +187,7 @@ static void machine_handle(Node *n, const Packet *p) {
     } else {
       // ack at once, key on, then wait for J1939 to read rpm 0
       n->attempt = 1;
+      n->rpm_heard = 0;
       n->phase = PHASE_CHECK;
       n->check_since_ms = now(n);
       n->pf.key_on(n->pf.ctx);
@@ -209,6 +210,15 @@ static void machine_handle(Node *n, const Packet *p) {
 
 static void machine_starting_tick(Node *n, uint16_t r) {
   uint32_t t = elapsed(n, n->since_ms);
+
+  // unknown is only expected while the ECU boots: once heard, J1939 lost
+  // stops everything (horn, starter, key)
+  if (r != RPM_UNKNOWN) {
+    n->rpm_heard = 1;
+  } else if (n->rpm_heard) {
+    start_failed(n);
+    return;
+  }
 
   // started by hand before we crank: don't crank a running engine
   if ((n->phase == PHASE_CHECK || n->phase == PHASE_HORN ||
@@ -244,8 +254,8 @@ static void machine_starting_tick(Node *n, uint16_t r) {
     }
     n->pf.horn(n->pf.ctx, 0);
     if (r != 0) {
-      // turned by hand or reading lost: check again; the check timer is kept
-      // and tested here, so a flapping reading can't loop check / horn forever
+      // turned by hand: check again; the check timer is kept and tested here,
+      // so the engine turning after every horn can't loop forever
       if (elapsed(n, n->check_since_ms) >= n->cfg.start_check_ms) {
         start_failed(n);
       } else {
@@ -274,8 +284,7 @@ static void machine_starting_tick(Node *n, uint16_t r) {
       break;
     }
     if (r == RPM_UNKNOWN) {
-      // key on, CAN should stream: retries would fail the same way
-      start_failed(n);
+      start_failed(n); // already caught above, kept so unknown never runs
     } else if (r >= n->cfg.running_rpm) {
       set_state(n, MACHINE_RUNNING, 0);
     } else {
@@ -301,7 +310,8 @@ static void machine_tick(Node *n) {
     machine_starting_tick(n, r);
     break;
   case MACHINE_RUNNING:
-    if (r == 0) { // stalled
+    // stalled, or J1939 lost: can't watch the engine, so stop it
+    if (r == 0 || r == RPM_UNKNOWN) {
       n->pf.key_off(n->pf.ctx);
       set_state(n, MACHINE_STOPPED, 0);
     }

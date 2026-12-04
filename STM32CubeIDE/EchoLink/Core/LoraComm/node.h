@@ -87,6 +87,7 @@ typedef struct {
   uint8_t attempt;         // 1-based, meaningful as phase
   StartPhase phase;        // also kept in START_FAILED, else PHASE_NONE
   uint32_t check_since_ms; // PHASE_CHECK timer, kept across horn -> check
+  int rpm_heard;           // J1939 read during this start: losing it stops
   uint32_t last_report_ms;
   uint16_t last_error;
   uint16_t last_error_detail;
