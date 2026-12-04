@@ -68,6 +68,7 @@ typedef struct {
   PacketPayload payload;
   // uint32_t signature;
 } Packet;
+#define LORA_PROTOCOL_PACKET_SIZE (sizeof(Packet))
 
 // returns encoded length, 0 on error (capacity < PACKET_MAX_SIZE or bad kind)
 size_t packet_encode(const Packet *packet, uint8_t *buffer, size_t capacity);
