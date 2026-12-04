@@ -8,6 +8,7 @@
 
 #include "../LoraComm/platform_fw.h"
 #include "../LoraComm/utils.h"
+#include "Comm/can_app.h"
 #include "Drivers/radio.h"
 #include "FreeRTOS.h"
 #include "Systems/bms_monitor.h"
@@ -310,6 +311,37 @@ int LoraApp_Init(void) {
 }
 
 // launch custom freertos lora task
+// base, from canTask: RPDO1 local id -> paired machine, queued for loraTask
+static void on_can_command(const can_rpdo1_cmd_t *cmd) {
+  uint32_t machine_id = MachineTable_GetMachineId(cmd->target_id);
+  if (machine_id == 0U) {
+    printf("[CAN] cmd=%u to #%u ignored: not paired\r\n",
+           (unsigned int)cmd->cmd, (unsigned int)cmd->target_id);
+    return;
+  }
+
+  uint8_t kind;
+  switch (cmd->cmd) {
+  case CAN_CMD_START:
+    kind = PAYLOAD_START;
+    break;
+  case CAN_CMD_STOP:
+    kind = PAYLOAD_STOP;
+    break;
+  default:
+    // IO_SET has no LoRa payload yet
+    printf("[CAN] cmd=%u to #%u ignored: not sent over LoRa\r\n",
+           (unsigned int)cmd->cmd, (unsigned int)cmd->target_id);
+    return;
+  }
+
+  int queued = LoraApp_Command(machine_id, kind);
+  printf("[CAN] %s -> #%u (id %lu)%s\r\n",
+         kind == PAYLOAD_START ? "START" : "STOP",
+         (unsigned int)cmd->target_id, (unsigned long)machine_id,
+         queued ? "" : " dropped: command queue full");
+}
+
 void LoraApp_Start(void) {
   const osMessageQueueAttr_t q_attr = {
       .name = "loraCmd",
@@ -334,6 +366,9 @@ void LoraApp_Start(void) {
 
   if (!fw_is_base_station()) {
     ErrLog_RegisterSink(forward_error);
+  } else {
+    // EchoNexus START / STOP -> LoRa (before CanApp_Start)
+    CanApp_RegisterRpdo1Cb(on_can_command);
   }
 }
 

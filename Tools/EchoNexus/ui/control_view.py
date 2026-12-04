@@ -4,6 +4,7 @@ import datetime
 from typing import Optional
 
 from PySide6.QtCore import QSize
+from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -36,6 +37,15 @@ STATE_VISUALS = {
     MachineState.STOPPING: ("ARRÊT EN COURS", "warn"),
     MachineState.STOP_FAILED: ("ÉCHEC ARRÊT", "danger"),
 }
+
+
+class NoZeroSpinBox(QSpinBox):
+    """QSpinBox laisse taper '0' sous le minimum (texte affiché != valeur envoyée) : refusé ici."""
+
+    def validate(self, text: str, pos: int):
+        if text.startswith("0"):
+            return (QValidator.State.Invalid, text, pos)
+        return super().validate(text, pos)
 
 
 class ControlView(QWidget):
@@ -116,7 +126,7 @@ class ControlView(QWidget):
         top.setSpacing(10)
         lbl_target = QLabel(f"Nœud cible (1–{MACHINE_TABLE_SIZE})", objectName="Muted")
 
-        self.spin_target = QSpinBox()
+        self.spin_target = NoZeroSpinBox()
         self.spin_target.setRange(1, MACHINE_TABLE_SIZE)
         self.spin_target.setValue(1)
         self.spin_target.setFixedHeight(32)
