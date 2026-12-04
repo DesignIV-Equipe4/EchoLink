@@ -249,7 +249,8 @@ class DebugView(QWidget):
         self._base_fields["freq"].setText(f"{b.freq_mhz:.1f} MHz" if b.freq_mhz > 0 else "--")
         self._base_fields["tx_pwr"].setText(f"{b.tx_pwr_dbm} dBm · {boost_txt}")
         self._base_fields["rstate"].setText(rstate_txt)
-        self._base_fields["machines"].setText(f"{b.active_machines} actifs · {b.tx_dropped} drops")
+        self._base_fields["machines"].setText(
+            f"{b.active_machines} actifs · {self.mgr.lost_count()} perdus · {b.tx_dropped} TX rejetés")
         self._base_fields["seen"].setText(ts)
 
     def _on_node(self, n: MeshNodeInfo) -> None:
@@ -264,7 +265,7 @@ class DebugView(QWidget):
         vals = [
             f"#{n.mesh_id}",
             f"0x{mid:08X}" if mid else "non appairé",
-            n.state.name,
+            f"PERDU ({n.state.name})" if n.lost else n.state.name,
             n.cmd_status.name,
             "--" if n.rpm == RPM_UNKNOWN else str(n.rpm),
             out_txt,
@@ -278,6 +279,8 @@ class DebugView(QWidget):
         for c, txt in enumerate(vals):
             item = QTableWidgetItem(txt)
             item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if n.lost:
+                item.setForeground(Qt.GlobalColor.gray)
             self.tbl_mesh.setItem(r, c, item)
 
     def _refresh_machine_ids(self) -> None:

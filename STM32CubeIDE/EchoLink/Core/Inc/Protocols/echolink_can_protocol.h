@@ -30,6 +30,9 @@
 #define CAN_OUT_WARNING_LIGHT       (1U << 3U)
 #define CAN_OUT_ALL_MASK            (0x0FU)
 
+// Bit 7 status_or_phase (TPDO1, base) : machine lost (no report for MACHINE_LOST_MS)
+#define CAN_TPDO1_LOST_BIT          (1U << 7U)
+
 // Bit 7 pkt_kind_dir (TPDO2) : 0 = RX LoRa, 1 = TX/Forward LoRa
 #define CAN_LORA_DIR_TX_BIT         (1U << 7U)
 
@@ -90,7 +93,7 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint8_t  machine_id;      // Mesh node ID (0..255)
     uint8_t  state;           // MachineState (protocol.h)
-    uint8_t  status_or_phase; // Base: CmdStatus | Machine: StartPhase
+    uint8_t  status_or_phase; // Base: CmdStatus + bit 7 lost | Machine: StartPhase
     uint8_t  outputs;         // Bits 0..3 : STARTER, KEY_ON, HORN, WARNING_LIGHT
     uint16_t rpm;             // RPM_UNKNOWN = 0xFFFF
     int8_t   rssi_dbm;        // Latest RSSI LoRa
@@ -122,7 +125,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  bw_sf;           // Bits 0..3: SF (5..12) | Bits 4..7: sx1268_lora_bw_t
     int8_t   tx_pwr_dbm;      // radio.tx_power_dbm
     uint8_t  radio_flags;     // Bits 0..1: radio_state_t | Bit 2: rx_boosted | Bit 3: is_base | Bits 4..7: radio_error_t
-    uint8_t  active_machines; // Node.machine_count
+    uint8_t  active_machines; // paired machines heard within MACHINE_LOST_MS
     uint8_t  tx_dropped;      // Node.tx_dropped
     uint16_t freq_100khz;     // Frequency in 100 kHz units
 } can_tpdo3_base_info_t;

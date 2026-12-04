@@ -46,6 +46,7 @@ class MeshNodeInfo:
     tx_pwr_dbm: int = 0
     tx_dropped: int = 0
     last_seen: float = 0.0
+    lost: bool = False  # base : plus de rapport LoRa depuis MACHINE_LOST_MS
     last_error_code: int = 0
     last_error_text: str = ""
 
@@ -120,6 +121,9 @@ class EchoLinkManager(QObject):
         self.sim.tx_requested.connect(self._send_from_sim)
 
     # ---- IDs : local 1..16 <-> machine LoRa 32 bits ----
+
+    def lost_count(self) -> int:
+        return sum(1 for n in self.nodes.values() if n.lost)
 
     def machine_id_of(self, local_id: int) -> int:
         """ID machine LoRa de l'ID local, 0 si vide ou hors 1..16."""
@@ -251,7 +255,8 @@ class EchoLinkManager(QObject):
             self.sim.on_stm32_state(p, frame.node_id)
 
             node = self._get_node(p.machine_id)
-            prev = (node.state, node.cmd_status, node.last_seen)
+            prev = (node.state, node.cmd_status, node.lost, node.last_seen)
+            node.lost = p.lost
             node.state = p.state if isinstance(p.state, MachineState) else MachineState.STOPPED
             try:
                 node.cmd_status = CmdStatus(p.status_or_phase)
@@ -267,7 +272,7 @@ class EchoLinkManager(QObject):
                 node.last_error_text = ""
             self.node_updated.emit(node)
             # base : TPDO1 chaque seconde, fil d'activité seulement sur changement
-            if prev[2] == 0.0 or prev[:2] != (node.state, node.cmd_status):
+            if prev[3] == 0.0 or prev[:3] != (node.state, node.cmd_status, node.lost):
                 self.activity_event.emit(f"{self.node_label(p.machine_id)} : {frame.summary}")
 
         elif isinstance(p, LoraDebugPayload):

@@ -399,6 +399,8 @@ class ControlView(QWidget):
             self.lbl_last_err.setVisible(False)
 
         text, preset = STATE_VISUALS.get(node.state, ("INCONNU", "neutral"))
+        if node.lost:
+            text, preset = f"PERDU ({text})", "danger"
         self.lbl_state_pill.setText(text)
         self.lbl_state_pill.setStyleSheet(pill_preset(preset))
 

@@ -29,6 +29,8 @@ extern const radio_lora_config_t radio_cfg_dev;
 
 #define LOOP_PERIOD_MS 10U
 #define TELEMETRY_PERIOD_MS 30000U
+// base: machine silent this long = lost (3 missed reports + margin)
+#define MACHINE_LOST_MS (3U * TELEMETRY_PERIOD_MS + 5000U)
 
 #define STARTER_PORT PWR_IO4_GPIO_Port
 #define STARTER_PIN PWR_IO4_Pin
@@ -189,13 +191,17 @@ static void on_can_telemetry(void) {
     if (!found) {
       continue;
     }
-    if (e.last_seen_ms != 0U) {
+    // lost: heard before, then silent; never heard (only commanded) = not lost
+    int lost = e.last_seen_ms != 0U &&
+               (uint32_t)(fw_millis() - e.last_seen_ms) >= MACHINE_LOST_MS;
+    if (e.last_seen_ms != 0U && !lost) {
       heard++;
     }
     can_tpdo1_state_t f = {
         .machine_id = local,
         .state = e.state,
-        .status_or_phase = (uint8_t)e.cmd,
+        .status_or_phase =
+            (uint8_t)((uint8_t)e.cmd | (lost ? CAN_TPDO1_LOST_BIT : 0U)),
         .outputs = 0U, // not in LoRa reports
         .rpm = e.rpm,
         .rssi_dbm = link_rssi[local - 1U],

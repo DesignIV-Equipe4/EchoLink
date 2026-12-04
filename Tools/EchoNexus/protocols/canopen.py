@@ -25,6 +25,7 @@ OUTPUT_DEFS: tuple[tuple[int, str, str], ...] = (
 )
 
 LORA_DIR_TX_BIT = 1 << 7
+TPDO1_LOST_BIT = 1 << 7  # status_or_phase (base) : machine perdue, plus de rapport
 
 INNOMAKER_BACKENDS = ["candle", "gs_usb", "socketcan"]
 BITRATES = [125000, 250000, 500000, 1000000]
@@ -152,6 +153,7 @@ class MachineStatePayload:
     rpm: int
     rssi_dbm: int
     snr_db: int
+    lost: bool = False
 
     @property
     def key_start(self) -> bool:
@@ -327,12 +329,16 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
 
     if base == CobIdBase.TPDO1 and n == 8:
         mid, st_raw, sp, outs, rpm, rssi, snr = struct.unpack("<BBBBHbb", data)
+        lost = bool(sp & TPDO1_LOST_BIT)
+        sp &= ~TPDO1_LOST_BIT & 0xFF
         st = _enum(MachineState, st_raw)
-        p = MachineStatePayload(mid, st, sp, outs & OUT_ALL_MASK, rpm, rssi, snr)
+        p = MachineStatePayload(mid, st, sp, outs & OUT_ALL_MASK, rpm, rssi, snr, lost)
         st_txt = st.name if isinstance(st, MachineState) else f"ST({st_raw})"
         rpm_txt = "--" if rpm == RPM_UNKNOWN else f"{rpm} RPM"
         cmd_st = _enum(CmdStatus, sp)
         sp_txt = cmd_st.name if isinstance(cmd_st, CmdStatus) else str(sp)
+        if lost:
+            st_txt = f"PERDU, dernier état {st_txt}"
         summary = f"Mesh#{mid} {st_txt} ({sp_txt}) | {rpm_txt} | [{fmt_outputs(outs, active_only=True)}] | {rssi}dBm/{snr:+d}dB"
         return DecodedFrame(now, direction, arb_id, "TPDO1", node_id, data, p, summary)
 
