@@ -350,7 +350,9 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
-    Error_Handler();
+	  //Error_Handler();
+	  HAL_RCC_DeInit();
+	  SystemClock_ConfigHSI();
   }
 
   /** Initializes the CPU, AHB and APB buses clocks
