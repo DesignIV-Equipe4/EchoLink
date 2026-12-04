@@ -176,7 +176,7 @@ class DebugView(QWidget):
         lay.setSpacing(8)
 
         hdr = QHBoxLayout()
-        hdr.addWidget(QLabel("Poste de base actuel (Local)", objectName="Title"))
+        hdr.addWidget(QLabel("Poste de base actuel", objectName="Title"))
         self.lbl_base_role = QLabel("RÔLE : --")
         self.lbl_base_role.setStyleSheet(pill_preset("neutral"))
         self.lbl_base_radio_err = QLabel("RADIO : --")

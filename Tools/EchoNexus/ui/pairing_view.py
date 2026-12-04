@@ -64,6 +64,8 @@ class PairingView(QWidget):
 
         hint = QLabel(
             "Seules les machines de cette table sont acceptées par la base. "
+            "L'id machine est un entier 32 bits (1..4294967295) et inscrit sur le boitier du module EchoLink. "
+            "L'id local est un entier 1..16 qui définit le mapping de la machine sur la base localement. "
             "Réassigner un ID machine le retire de son ancien emplacement.",
             objectName="Muted",
         )

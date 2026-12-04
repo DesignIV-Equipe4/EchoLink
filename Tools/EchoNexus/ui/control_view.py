@@ -59,8 +59,8 @@ class ControlView(QWidget):
         rc_lay.setContentsMargins(5, 5, 5, 5)
         rc_lay.setSpacing(6)
 
-        self.btn_mode_base = QPushButton("Poste Base (PC A)", objectName="SegBtn")
-        self.btn_mode_sim = QPushButton("Poste Simulateur (PC B)", objectName="SegBtn")
+        self.btn_mode_base = QPushButton("Poste Base", objectName="SegBtn")
+        self.btn_mode_sim = QPushButton("Poste Simulateur", objectName="SegBtn")
         for b in (self.btn_mode_base, self.btn_mode_sim):
             b.setCheckable(True)
             b.setFixedHeight(32)

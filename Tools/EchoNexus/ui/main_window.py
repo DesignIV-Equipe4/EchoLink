@@ -115,9 +115,9 @@ class MainWindow(QMainWindow):
         self.error_view = ErrorLogView(self.mgr)
         self.pairing_view = PairingView(self.mgr)
         self.tabs.addTab(self.control_view, "Contrôle")
+        self.tabs.addTab(self.pairing_view, "Appairage")
         self.tabs.addTab(self.debug_view, "Débogage Mesh && CAN")
         self.tabs.addTab(self.error_view, "Erreurs (0)")
-        self.tabs.addTab(self.pairing_view, "Appairage")
         root.addWidget(self.tabs, stretch=1)
 
     def _set_led(self, connected: bool) -> None:
