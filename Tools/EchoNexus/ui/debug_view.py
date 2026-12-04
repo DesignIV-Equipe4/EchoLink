@@ -61,8 +61,8 @@ def fmt_time(t: float, ms: bool = False) -> str:
 
 def fmt_offset(seconds: float) -> str:
     """Écart RTC base - PC : '+3 s', '-2 h 05 min', '-336 j'."""
-    sign = "+" if seconds >= 0 else "-"
     s = abs(int(round(seconds)))
+    sign = "" if s == 0 else ("+" if seconds > 0 else "-")
     if s < 60:
         return f"{sign}{s} s"
     if s < 3600:
@@ -130,7 +130,7 @@ class DebugView(QWidget):
         bar.addStretch()
 
         self.cmb_filter = QComboBox()
-        self.cmb_filter.addItems(["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "TIME", "RPDO3", "TPDO4", "HB", "RAW"])
+        self.cmb_filter.addItems(["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "TIME", "RPDO3", "TPDO4", "RPDO4", "HB", "RAW"])
         self.txt_search = QLineEdit()
         self.txt_search.setPlaceholderText("Filtrer (ex: SF7, #1, 0x1234ABCD, 0x181)...")
         self.txt_search.setMaximumWidth(220)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -24,6 +25,7 @@ from protocols.canopen import (
     TableStatus,
     encode_rpdo1,
     encode_rpdo3,
+    encode_rpdo4,
     fmt_machine_id,
     fmt_outputs,
 )
@@ -184,9 +186,18 @@ class EchoLinkManager(QObject):
             self.activity_event.emit("TX TABLE CLEAR")
         return ok
 
+    def rtc_sync(self) -> bool:
+        """RTC de la base = heure du PC ; la base répond par une trame TIME."""
+        now = int(time.time())
+        ok = self.bus.send(*encode_rpdo4(self.local_can_id, now))
+        if ok:
+            self.activity_event.emit("TX RÉGLAGE RTC base = heure PC")
+        return ok
+
     def _on_connection_changed(self, connected: bool, _info: str) -> None:
         self.table_loaded = False
         if connected:
+            self.rtc_sync()
             self.table_read()
         self.machine_table_updated.emit()
 

@@ -5,6 +5,7 @@
 #include "Comm/lora_app.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #include "../LoraComm/platform_fw.h"
 #include "../LoraComm/utils.h"
@@ -151,6 +152,13 @@ static void send_lora_debug(const Packet *p, int tx, int8_t rssi, int8_t snr) {
   (void)CanApp_SendTpdo2(&f);
 }
 
+// TIME: base RTC + uptime
+static void send_time_frame(void) {
+  can_time_t t = {.rtc_epoch = BaseRtc_GetEpoch(),
+                  .uptime_ms = osKernelGetTickCount()};
+  (void)CanApp_SendPdo(CANOPEN_TIME_BASE, &t, sizeof(t));
+}
+
 // canTask, every 100 ms: TPDO1 per known machine, TPDO3, TIME, every 1 s
 static void on_can_telemetry(void) {
   static uint32_t last_ms;
@@ -207,8 +215,31 @@ static void on_can_telemetry(void) {
   };
   (void)CanApp_SendTpdo3(&info);
 
-  can_time_t t = {.rtc_epoch = BaseRtc_GetEpoch(), .uptime_ms = now};
-  (void)CanApp_SendPdo(CANOPEN_TIME_BASE, &t, sizeof(t));
+  send_time_frame();
+}
+
+// canTask: RPDO4 from EchoNexus (on connection), RTC = PC time
+// unix seconds UTC, RTC years 2000..2099
+#define RTC_EPOCH_MIN 946684800UL  // 2000-01-01 00:00:00
+#define RTC_EPOCH_MAX 4102444799UL // 2099-12-31 23:59:59
+
+static void on_can_rtc_set(const can_app_frame_t *frame) {
+  if (frame->dlc != sizeof(can_rpdo4_rtc_set_t)) {
+    return;
+  }
+  can_rpdo4_rtc_set_t req;
+  memcpy(&req, frame->data, sizeof(req));
+
+  if (req.rtc_epoch < RTC_EPOCH_MIN || req.rtc_epoch > RTC_EPOCH_MAX) {
+    printf("[CAN] RTC set to %lu refused: out of 2000..2099\r\n",
+           (unsigned long)req.rtc_epoch);
+  } else {
+    uint32_t before = BaseRtc_GetEpoch();
+    bool ok = BaseRtc_SetEpoch(req.rtc_epoch);
+    printf("[CAN] RTC set %lu -> %lu %s\r\n", (unsigned long)before,
+           (unsigned long)req.rtc_epoch, ok ? "ok" : "failed");
+  }
+  send_time_frame(); // reply: what the RTC holds now
 }
 
 // radio callbacks, called from loraTask by Radio_IrqProcess
@@ -477,6 +508,8 @@ void LoraApp_Start(void) {
     // EchoNexus START / STOP -> LoRa, state -> EchoNexus (before CanApp_Start)
     CanApp_RegisterRpdo1Cb(on_can_command);
     CanApp_RegisterTelemetryCb(on_can_telemetry);
+    (void)CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_RPDO4_BASE),
+                                   0x7FFU, on_can_rtc_set);
   }
 }
 

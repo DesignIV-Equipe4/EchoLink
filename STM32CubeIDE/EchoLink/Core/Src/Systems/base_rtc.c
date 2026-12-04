@@ -88,6 +88,10 @@ uint32_t BaseRtc_GetEpoch(void) {
 }
 
 bool BaseRtc_SetEpoch(uint32_t unix_epoch) {
+    // RTC never initialised (BaseRtc_Init failed / not the base): no HAL access
+    if(hrtc.Instance == NULL) {
+        return false;
+    }
     time_t raw = (time_t)unix_epoch;
     struct tm t;
     if(gmtime_r(&raw, &t) == NULL) {

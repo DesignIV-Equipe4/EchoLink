@@ -77,6 +77,7 @@ class CobIdBase(IntEnum):
     TPDO3 = 0x380
     RPDO3 = 0x400
     TPDO4 = 0x480
+    RPDO4 = 0x500
     HEARTBEAT = 0x700
 
 class CanCommand(IntEnum):
@@ -294,6 +295,15 @@ def encode_rpdo3(node_id: int, cmd: TableCmd, local_id: int = 0, machine_id: int
     )
 
 
+def encode_rpdo4(node_id: int, rtc_epoch: int) -> Tuple[int, bytes]:
+    """Réglage RTC de la base : secondes unix UTC."""
+    return cob_id(CobIdBase.RPDO4, node_id), struct.pack("<I", rtc_epoch & 0xFFFFFFFF)
+
+
+def _fmt_utc(epoch: int) -> str:
+    return datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
 def _enum(cls, val: int):
     try:
         return cls(val)
@@ -358,6 +368,11 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
         st_txt = RADIO_STATE_LABELS.get(rstate, str(rstate))
         summary = f"Local [{role_txt} #{mid}] {freq_mhz:.1f}MHz {fmt_sf(sf)}/{bw_txt} TX={pwr}dBm {st_txt} | Nœuds={machines} Drop={drop}"
         return DecodedFrame(now, direction, arb_id, "TPDO3", node_id, data, p, summary)
+
+    if base == CobIdBase.RPDO4 and n == 4:
+        (rtc,) = struct.unpack("<I", data)
+        return DecodedFrame(now, direction, arb_id, "RPDO4", node_id, data, None,
+                            f"Réglage RTC base -> {_fmt_utc(rtc)}")
 
     if base == CobIdBase.TIME and n == 8:
         rtc, up = struct.unpack("<II", data)

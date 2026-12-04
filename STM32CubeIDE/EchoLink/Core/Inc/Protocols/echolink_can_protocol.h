@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define CAN_PROTOCOL_VERSION_MAJOR  1U
-#define CAN_PROTOCOL_VERSION_MINOR  3U
+#define CAN_PROTOCOL_VERSION_MINOR  4U
 #define CAN_PROTOCOL_VERSION_PATCH  0U
 
 // CANopen CiA 301 Base COB-IDs (StdId = Base + local_node_id [1..127])
@@ -15,6 +15,7 @@
 #define CANOPEN_TPDO3_BASE          0x380U  // STM32 -> PC : Local Base Station Info
 #define CANOPEN_RPDO3_BASE          0x400U  // PC -> STM32 base : Machine table command
 #define CANOPEN_TPDO4_BASE          0x480U  // STM32 base -> PC : Machine table entry / reply
+#define CANOPEN_RPDO4_BASE          0x500U  // PC -> STM32 base : Set base RTC (reply: TIME)
 #define CANOPEN_EMCY_BASE           0x080U  // STM32 -> PC : Emergency (Error) Messages
 #define CANOPEN_TIME_BASE           0x100U  // STM32 base -> PC : Base RTC + uptime (not CiA TIME)
 
@@ -139,6 +140,12 @@ typedef struct __attribute__((packed)) {
     uint32_t uptime_ms;       // osKernelGetTickCount()
 } can_time_t;
 
+// RPDO4 (4 bytes) : PC -> STM32 base, sent by EchoNexus on connection
+// base sets its RTC and answers with a TIME frame right away
+typedef struct __attribute__((packed)) {
+    uint32_t rtc_epoch;       // PC time, unix seconds UTC (2000..2099)
+} can_rpdo4_rtc_set_t;
+
 _Static_assert(sizeof(can_rpdo1_cmd_t) == 4U, "RPDO1 size mismatch");
 _Static_assert(sizeof(can_tpdo1_state_t) == 8U, "TPDO1 size mismatch");
 _Static_assert(sizeof(can_rpdo2_sim_t) == 4U, "RPDO2 size mismatch");
@@ -148,5 +155,6 @@ _Static_assert(sizeof(can_emcy_log_t) == 8U, "EMCY size mismatch");
 _Static_assert(sizeof(can_rpdo3_table_cmd_t) == 6U, "RPDO3 size mismatch");
 _Static_assert(sizeof(can_tpdo4_table_entry_t) == 8U, "TPDO4 size mismatch");
 _Static_assert(sizeof(can_time_t) == 8U, "TIME size mismatch");
+_Static_assert(sizeof(can_rpdo4_rtc_set_t) == 4U, "RPDO4 size mismatch");
 
 #endif /* INC_PROTOCOLS_ECHOLINK_CAN_PROTOCOL_H_ */
