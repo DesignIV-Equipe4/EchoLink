@@ -28,23 +28,15 @@ typedef struct {
   uint32_t ack_timeout_ms;   // base: command not answered -> CMD_NO_ACK
   uint16_t running_rpm;      // rpm >= this with key on means running
   uint32_t horn_ms;          // one blast before cranking; 0 = no horn
-  uint32_t start_check_ms;   // max wait for rpm 0 before cranking, then fail
-  uint32_t start_attempt_ms; // key held at start; rpm is ignored meanwhile
+  uint32_t start_check_ms;   // max wait for a known rpm 0 before cranking
+  uint32_t start_attempt_ms; // max time on the starter
+  uint16_t crank_rpm;        // rpm >= this on the starter: engine caught
+  uint32_t crank_hold_ms;    // starter kept this long once crank_rpm reached
   uint32_t start_settle_ms;  // key back to on, then wait before checking rpm
-  uint8_t start_attempts;    // per round, first try included
-  uint32_t start_attempt_pause_ms;
-  uint32_t start_round_pause_ms;
-  uint8_t start_rounds;
+  uint8_t start_attempts;    // first try included
+  uint32_t start_attempt_pause_ms; // key kept on between attempts
   uint32_t stop_timeout_ms;
 } NodeConfig;
-
-typedef enum {
-  PHASE_CHECK, // key on, waiting for rpm 0
-  PHASE_HORN,
-  PHASE_CRANK,
-  PHASE_SETTLE,
-  PHASE_PAUSE
-} StartPhase;
 
 typedef enum { CMD_NONE, CMD_AWAITING_ACK, CMD_ACKED, CMD_NO_ACK } CmdStatus;
 
@@ -53,7 +45,9 @@ typedef struct {
   uint8_t state; // MachineState, last reported
   uint16_t rpm;
   uint32_t last_seen_ms;
-  CmdStatus cmd; // status of the last command sent
+  uint8_t phase;   // StartPhase, last reported
+  uint8_t attempt; // last reported
+  CmdStatus cmd;   // status of the last command sent
   uint32_t cmd_id;
   uint32_t cmd_sent_ms;
   uint16_t last_error;
@@ -89,12 +83,10 @@ typedef struct {
 
   // machine role
   MachineState state;
-  uint32_t since_ms; // start of the current state / start phase
-  uint8_t attempt;
-  uint8_t round;
-  StartPhase phase; // only meaningful while MACHINE_STARTING
-  int blocked;      // rpm was not 0 when about to crank, reset by cranking
-  uint32_t blocked_since_ms;
+  uint32_t since_ms;       // start of the current state / start phase
+  uint8_t attempt;         // 1-based, meaningful as phase
+  StartPhase phase;        // also kept in START_FAILED, else PHASE_NONE
+  uint32_t check_since_ms; // PHASE_CHECK timer, kept across horn -> check
   uint32_t last_report_ms;
   uint16_t last_error;
   uint16_t last_error_detail;

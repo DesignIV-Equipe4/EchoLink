@@ -26,6 +26,8 @@ size_t packet_encode(const Packet *packet, uint8_t *buffer, size_t capacity) {
   case PAYLOAD_REPORT:
     write_u32_le(buffer, &offset, packet->payload.value.report.ack_id);
     write_u8(buffer, &offset, packet->payload.value.report.state);
+    write_u8(buffer, &offset, packet->payload.value.report.phase);
+    write_u8(buffer, &offset, packet->payload.value.report.attempt);
     write_u16_le(buffer, &offset, packet->payload.value.report.rpm);
     write_u16_le(buffer, &offset, packet->payload.value.report.error_code);
     write_u16_le(buffer, &offset, packet->payload.value.report.error_detail);
@@ -68,6 +70,8 @@ int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet) {
     uint16_t current;
     if (!read_u32_le(buffer, buf_len, &offset, &r->ack_id) ||
         !read_u8(buffer, buf_len, &offset, &r->state) ||
+        !read_u8(buffer, buf_len, &offset, &r->phase) ||
+        !read_u8(buffer, buf_len, &offset, &r->attempt) ||
         !read_u16_le(buffer, buf_len, &offset, &r->rpm) ||
         !read_u16_le(buffer, buf_len, &offset, &r->error_code) ||
         !read_u16_le(buffer, buf_len, &offset, &r->error_detail) ||
@@ -77,7 +81,7 @@ int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet) {
       return 0;
     }
     r->battery.current = (int16_t)current;
-    if (r->state >= MACHINE_STATE_COUNT) {
+    if (r->state >= MACHINE_STATE_COUNT || r->phase >= PHASE_COUNT) {
       return 0;
     }
     break;

@@ -48,15 +48,15 @@ static const NodeConfig node_cfg = {
     .forward_jitter_ms = 500,
     .telemetry_period_ms = TELEMETRY_PERIOD_MS,
     .ack_timeout_ms = 5000,
-    .running_rpm = 500,
-    .horn_ms = 1500,         // one blast before each crank
+    .running_rpm = 450,
+    .horn_ms = 5000,         // one blast before each crank
     .start_check_ms = 10000, // ECU boot + spin-down, needs measuring
-    .start_attempt_ms = 30000,
+    .start_attempt_ms = 30000, // max on the starter
+    .crank_rpm = 900,          // engine caught: release the starter
+    .crank_hold_ms = 1000,     // starter kept after crank_rpm
     .start_settle_ms = 2000,
-    .start_attempts = 3,
+    .start_attempts = 3, // then START_FAILED, all off
     .start_attempt_pause_ms = 10000,
-    .start_round_pause_ms = 120000,
-    .start_rounds = 3,
     .stop_timeout_ms = 15000,
 };
 
@@ -108,8 +108,9 @@ static void log_frame(const uint8_t *buf, size_t len) {
          (unsigned int)p.payload.kind);
   if (p.payload.kind == PAYLOAD_REPORT) {
     const ReportPayload *r = &p.payload.value.report;
-    printf(" ack=%lu state=%u rpm=%u err=0x%04X det=0x%04X",
+    printf(" ack=%lu state=%u phase=%u try=%u rpm=%u err=0x%04X det=0x%04X",
            (unsigned long)r->ack_id, (unsigned int)r->state,
+           (unsigned int)r->phase, (unsigned int)r->attempt,
            (unsigned int)r->rpm, (unsigned int)r->error_code,
            (unsigned int)r->error_detail);
     // 0.1 V and 0.1 A, soc 255 = unknown

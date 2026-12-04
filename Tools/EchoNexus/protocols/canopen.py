@@ -122,12 +122,14 @@ class CmdStatus(IntEnum):
     NO_ACK = 3
 
 
-class StartPhase(IntEnum):  # lora-comm node.h
-    CHECK = 0  # contact mis, attente RPM 0 avant de démarrer
-    HORN = 1
-    CRANK = 2
-    SETTLE = 3
-    PAUSE = 4
+class StartPhase(IntEnum):  # lora-comm protocol.h
+    NONE = 0  # pas en démarrage
+    CHECK = 1  # contact mis, attente RPM 0 connu avant de démarrer
+    HORN = 2
+    CRANK = 3  # démarreur, jusqu'à crank_rpm ou start_attempt_ms
+    CRANK_HOLD = 4  # crank_rpm atteint, démarreur maintenu crank_hold_ms
+    SETTLE = 5  # retour au contact, puis vérification du régime
+    PAUSE = 6  # tentative échouée, contact coupé avant la suivante
 
 
 class LoraPayloadKind(IntEnum):
