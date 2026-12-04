@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from core.manager import EchoLinkManager, MeshNodeInfo
 from core.simulator import SimSettings
 from protocols.canopen import CmdStatus, MACHINE_TABLE_SIZE, MachineState, OUTPUT_DEFS, RPM_UNKNOWN
+from ui.base_info_card import BaseInfoCard
 from ui.icons import icon_play, icon_reset, icon_stop
 from ui.theme import pill_preset
 
@@ -77,6 +78,10 @@ class ControlView(QWidget):
         role_row.addStretch()
         root.addLayout(role_row)
 
+        # ---- Poste de base actuel (télémétrie du nœud local) ----
+        self.base_card = BaseInfoCard(self.mgr)
+        root.addWidget(self.base_card)
+
         # ---- Pages Base / Simulateur ----
         self.stack = QStackedWidget()
         self.stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -92,7 +97,7 @@ class ControlView(QWidget):
         fl.addWidget(QLabel("Activité récente", objectName="Muted"))
         self.txt_feed = QPlainTextEdit()
         self.txt_feed.setReadOnly(True)
-        self.txt_feed.setMinimumHeight(120)
+        self.txt_feed.setMinimumHeight(80)
         fl.addWidget(self.txt_feed, stretch=1)
         root.addWidget(feed_card, stretch=1)
 
