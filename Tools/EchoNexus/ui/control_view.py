@@ -216,6 +216,10 @@ class ControlView(QWidget):
         self.btn_sim_stop.setFixedHeight(40)
         self.btn_sim_stop.setToolTip("Régime à 0 RPM.")
 
+        self.btn_sim_stall = QPushButton("  Stall", objectName="Warning")
+        self.btn_sim_stall.setFixedHeight(40)
+        self.btn_sim_stall.setToolTip("Émet 0 RPM en continu. Démarrer moteur interrompt le mode Stall.")
+
         self.btn_sim_reset = QPushButton(objectName="IconBtn")
         self.btn_sim_reset.setIcon(icon_reset("#E5E7EB"))
         self.btn_sim_reset.setIconSize(QSize(15, 15))
@@ -228,6 +232,7 @@ class ControlView(QWidget):
         top.addWidget(self.lbl_sim_attempts)
         top.addStretch()
         top.addWidget(self.btn_sim_start)
+        top.addWidget(self.btn_sim_stall)
         top.addWidget(self.btn_sim_stop)
         top.addWidget(self.btn_sim_reset)
         hl.addLayout(top)
@@ -305,6 +310,7 @@ class ControlView(QWidget):
         self.mgr.machine_table_updated.connect(self._refresh_targets)
         self.btn_sim_reset.clicked.connect(self.mgr.sim.reset)
         self.btn_sim_start.clicked.connect(self.mgr.sim.start)
+        self.btn_sim_stall.clicked.connect(self.mgr.sim.stall)
         self.btn_sim_stop.clicked.connect(self.mgr.sim.stop)
 
         for w in [self.cmb_result, self.spin_delay, self.spin_rpm_threshold]:
@@ -418,6 +424,7 @@ class ControlView(QWidget):
         self.btn_start.setEnabled(enabled)
         self.btn_stop.setEnabled(enabled)
         self.btn_sim_start.setEnabled(connected and not self.mgr.sim.cranking)
+        self.btn_sim_stall.setEnabled(connected and not self.mgr.sim.cranking and not self.mgr.sim.stalling)
         self.btn_sim_stop.setEnabled(connected)
         for _bit, name, btn in self._out_buttons:
             btn.setEnabled(enabled)
@@ -465,6 +472,7 @@ class ControlView(QWidget):
         self.sim_progress.setValue(pct)
         self.lbl_sim_j1939.setText(f"{self._eec1_head} · brut 0x{rpm_to_raw(rpm):04X}")
         self.btn_sim_start.setEnabled(self.mgr.bus.connected and not cranking)
+        self.btn_sim_stall.setEnabled(self.mgr.bus.connected and not cranking and not self.mgr.sim.stalling)
         self.btn_sim_stop.setEnabled(self.mgr.bus.connected)
 
     def _append_feed(self, msg: str) -> None:

@@ -35,6 +35,7 @@ class EngineSimulator(QObject):
         super().__init__(parent)
         self.cfg = SimSettings()
         self._rpm = 0
+        self._stalling = False
         self._attempts = 0
         self._status_text = "ARRÊTÉ"
         self._elapsed_ms = 0
@@ -52,6 +53,10 @@ class EngineSimulator(QObject):
     def cranking(self) -> bool:
         return self._crank_timer.isActive()
 
+    @property
+    def stalling(self) -> bool:
+        return self._stalling
+
     def apply_settings(self, cfg: SimSettings) -> None:
         self.cfg = cfg
         if cfg.active:
@@ -64,6 +69,7 @@ class EngineSimulator(QObject):
         """Simule un démarrage Pass jusqu'au seuil ou un échec en boucle sous le seuil."""
         if self.cranking:
             return
+        self._stalling = False
         self._attempts += 1
         self._rpm = CRANK_RPM
         self._elapsed_ms = 0
@@ -75,21 +81,42 @@ class EngineSimulator(QObject):
             self._status_text = "ÉCHEC EN BOUCLE"
             self.event_logged.emit(f"Échec simulé #{self._attempts} en boucle sous {self.cfg.rpm_threshold} RPM...")
         self._crank_timer.start()
+        if self.cfg.active and not self._rpm_stream.isActive():
+            self._rpm_stream.start()
+        self._emit_ui(0)
+        self._send_rpm_frame()
+
+    def stall(self) -> None:
+        """Émet 0 RPM en continu tant que le mode Stall n'est pas arrêté."""
+        if self.cranking:
+            return
+        self._stalling = True
+        self._rpm = 0
+        self._status_text = "STALL"
+        if self.cfg.active and not self._rpm_stream.isActive():
+            self._rpm_stream.start()
+        self.event_logged.emit("Mode STALL simulé -> émission continue à 0 RPM.")
         self._emit_ui(0)
         self._send_rpm_frame()
 
     def stop(self) -> None:
         was_turning = self._rpm > 0 or self.cranking
+        was_stalling = self._stalling
+        self._stalling = False
         self._crank_timer.stop()
         self._rpm = 0
         self._status_text = "ARRÊTÉ"
         self._emit_ui(0)
         self._send_rpm_frame()
-        if was_turning:
+        if was_stalling:
+            self._rpm_stream.stop()
+            self.event_logged.emit("Mode STALL arrêté.")
+        elif was_turning:
             self.event_logged.emit("Arrêt moteur simulé -> 0 RPM.")
 
     def reset(self) -> None:
         self._crank_timer.stop()
+        self._stalling = False
         self._rpm = 0
         self._attempts = 0
         self._status_text = "ARRÊTÉ"
