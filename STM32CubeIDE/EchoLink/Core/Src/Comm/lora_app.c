@@ -29,6 +29,7 @@ extern const radio_lora_config_t radio_cfg_dev;
 
 #define LOOP_PERIOD_MS 10U
 #define TELEMETRY_PERIOD_MS 30000U
+#define TEST_REMOTE_START_DELAY_MS 30000U
 // base: machine silent this long = lost (3 missed reports + margin)
 #define MACHINE_LOST_MS (3U * TELEMETRY_PERIOD_MS + 5000U)
 
@@ -489,6 +490,9 @@ static void lora_task(void *argument) {
           node_set_error(&node, ERR_NONE, 0);
         }
       } else {
+        if (cmd.kind == PAYLOAD_START) {
+          osDelay(TEST_REMOTE_START_DELAY_MS);
+        }
         node_send_command(&node, cmd.machine_id, (PayloadKind)cmd.kind);
       }
     }

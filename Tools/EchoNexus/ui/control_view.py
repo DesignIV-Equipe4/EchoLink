@@ -67,7 +67,6 @@ class ControlView(QWidget):
             b.setFixedHeight(32)
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.btn_mode_base.setChecked(True)
-        self.btn_mode_sim.setEnabled(False)
 
         grp = QButtonGroup(self)
         grp.addButton(self.btn_mode_base, 0)
@@ -316,7 +315,6 @@ class ControlView(QWidget):
 
         self.mgr.bus.connection_changed.connect(lambda ok, _: self._set_controls_enabled(ok))
         self.mgr.bus.connection_changed.connect(lambda _ok, _info: self._refresh_sim_stream())
-        self.mgr.base_info_updated.connect(self._on_device_role_updated)
         self.mgr.node_updated.connect(self._on_node_updated)
         self.mgr.activity_event.connect(self._append_feed)
         self.mgr.sim.event_logged.connect(self._append_feed)
@@ -324,7 +322,6 @@ class ControlView(QWidget):
 
         self._set_controls_enabled(self.mgr.bus.connected)
         self._refresh_targets()
-        self._on_device_role_updated(self.mgr.base_info)
 
     def _target(self) -> int:
         """ID local de la machine choisie, 0 si aucune."""
@@ -352,14 +349,6 @@ class ControlView(QWidget):
         self.stack.setCurrentIndex(0 if is_base else 1)
         self.base_card.setVisible(True)
         self._push_sim_settings()
-
-    def _on_device_role_updated(self, info: BaseStationInfo) -> None:
-        is_base = not info.has_telemetry or info.is_base
-        self.btn_mode_base.setEnabled(is_base)
-        self.btn_mode_sim.setEnabled(not is_base)
-        selected_button = self.btn_mode_base if is_base else self.btn_mode_sim
-        if not selected_button.isChecked():
-            selected_button.setChecked(True)
 
     def _push_sim_settings(self) -> None:
         self.mgr.sim.apply_settings(
@@ -420,6 +409,8 @@ class ControlView(QWidget):
         enabled = connected and self._target() != 0
         self.btn_start.setEnabled(enabled)
         self.btn_stop.setEnabled(enabled)
+        self.btn_sim_start.setEnabled(connected and not self.mgr.sim.cranking)
+        self.btn_sim_stop.setEnabled(connected)
         for _bit, name, btn in self._out_buttons:
             btn.setEnabled(enabled)
             if not enabled:
@@ -465,7 +456,8 @@ class ControlView(QWidget):
         self.lbl_sim_attempts.setText(f"Essais : {attempts}")
         self.sim_progress.setValue(pct)
         self.lbl_sim_j1939.setText(f"{self._eec1_head} · brut 0x{rpm_to_raw(rpm):04X}")
-        self.btn_sim_start.setEnabled(not cranking)
+        self.btn_sim_start.setEnabled(self.mgr.bus.connected and not cranking)
+        self.btn_sim_stop.setEnabled(self.mgr.bus.connected)
 
     def _append_feed(self, msg: str) -> None:
         ts = datetime.datetime.now().strftime("%H:%M:%S")

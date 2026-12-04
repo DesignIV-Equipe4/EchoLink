@@ -151,6 +151,12 @@ QPushButton#Danger {
     padding: 6px 18px;
 }
 QPushButton#Danger:hover { background-color: #B91C1C; }
+QPushButton#Primary:disabled,
+QPushButton#Danger:disabled {
+    background-color: #3B3E46;
+    border: 1px solid #4B505A;
+    color: #858A93;
+}
 QPushButton#Success {
     background-color: #059669;
     border: none;
