@@ -11,6 +11,7 @@
 #include "Comm/can_app.h"
 #include "Drivers/radio.h"
 #include "FreeRTOS.h"
+#include "Systems/base_rtc.h"
 #include "Systems/bms_monitor.h"
 #include "Systems/error_log.h"
 #include "Systems/hw_crc.h"
@@ -113,17 +114,119 @@ static void log_frame(const uint8_t *buf, size_t len) {
   printf("\r\n");
 }
 
+//
+// base: CAN telemetry for EchoNexus
+//
+
+#define CAN_TELEMETRY_PERIOD_MS 1000U
+
+// last link quality per local id (1..16 -> index 0..15), written by loraTask
+static int8_t link_rssi[CAN_TABLE_SIZE];
+static int8_t link_snr[CAN_TABLE_SIZE];
+
+// 0 = base, 1..16 = paired, 0xFF = not in the table
+static uint8_t local_id_of(uint32_t id) {
+  if (id == BASE_ID) {
+    return 0U;
+  }
+  uint8_t local = MachineTable_GetLocalId(id);
+  return local != 0U ? local : 0xFFU;
+}
+
+static uint8_t clamp_u8(uint32_t v) { return v > 0xFFU ? 0xFFU : (uint8_t)v; }
+
+// TPDO2: one per LoRa frame from / to a paired machine (loraTask)
+static void send_lora_debug(const Packet *p, int tx, int8_t rssi, int8_t snr) {
+  can_tpdo2_lora_debug_t f = {
+      .src_id = local_id_of(p->header.source),
+      .dst_id = local_id_of(p->header.dest),
+      .pkt_kind_dir = (uint8_t)(((uint8_t)p->payload.kind & 0x7FU) |
+                                (tx ? CAN_LORA_DIR_TX_BIT : 0U)),
+      .sf_ttl = CAN_PACK_SF_TTL(radio_cfg_dev.sf, p->header.ttl),
+      .rssi_dbm = rssi,
+      .snr_db = snr,
+      .tx_pwr_dbm = radio_dev.tx_power_dbm,
+      .tx_dropped = clamp_u8(node.tx_dropped),
+  };
+  (void)CanApp_SendTpdo2(&f);
+}
+
+// canTask, every 100 ms: TPDO1 per known machine, TPDO3, TIME, every 1 s
+static void on_can_telemetry(void) {
+  static uint32_t last_ms;
+  uint32_t now = osKernelGetTickCount();
+  if (now - last_ms < CAN_TELEMETRY_PERIOD_MS) {
+    return;
+  }
+  last_ms = now;
+
+  uint8_t heard = 0U;
+  for (uint8_t local = 1U; local <= CAN_TABLE_SIZE; local++) {
+    uint32_t machine_id = MachineTable_GetMachineId(local);
+    if (machine_id == 0U) {
+      continue;
+    }
+    // loraTask updates the entry: copy it whole
+    MachineEntry e;
+    int found = 0;
+    taskENTER_CRITICAL();
+    const MachineEntry *src = node_find_machine(&node, machine_id);
+    if (src != NULL) {
+      e = *src;
+      found = 1;
+    }
+    taskEXIT_CRITICAL();
+    // no entry until heard or commanded
+    if (!found) {
+      continue;
+    }
+    if (e.last_seen_ms != 0U) {
+      heard++;
+    }
+    can_tpdo1_state_t f = {
+        .machine_id = local,
+        .state = e.state,
+        .status_or_phase = (uint8_t)e.cmd,
+        .outputs = 0U, // not in LoRa reports
+        .rpm = e.rpm,
+        .rssi_dbm = link_rssi[local - 1U],
+        .snr_db = link_snr[local - 1U],
+    };
+    (void)CanApp_SendTpdo1(&f);
+  }
+
+  can_tpdo3_base_info_t info = {
+      .local_mesh_id = BASE_ID,
+      .bw_sf = CAN_PACK_SF_BW(radio_cfg_dev.sf, radio_cfg_dev.bw),
+      .tx_pwr_dbm = radio_dev.tx_power_dbm,
+      .radio_flags = CAN_PACK_RADIO_FLAGS(radio_dev.state, radio_dev.rx_boosted,
+                                          1, 0U),
+      .active_machines = heard,
+      .tx_dropped = clamp_u8(node.tx_dropped),
+      .freq_100khz = (uint16_t)(radio_cfg_dev.freq_hz / 100000UL),
+  };
+  (void)CanApp_SendTpdo3(&info);
+
+  can_time_t t = {.rtc_epoch = BaseRtc_GetEpoch(), .uptime_ms = now};
+  (void)CanApp_SendPdo(CANOPEN_TIME_BASE, &t, sizeof(t));
+}
+
 // radio callbacks, called from loraTask by Radio_IrqProcess
 static void on_rx_done(const uint8_t *payload, uint8_t size, int8_t rssi,
                        int8_t snr) {
   // base: only machines in the table are handled
   // undecodable frames go through, lora-comm drops them
   Packet p;
-  if (is_base && decode_frame(payload, size, &p) &&
-      MachineTable_GetLocalId(p.header.source) == 0U) {
-    printf("[RX] up=%lu unknown src=%lu dropped\r\n",
-           (unsigned long)fw_millis(), (unsigned long)p.header.source);
-    return;
+  if (is_base && decode_frame(payload, size, &p)) {
+    uint8_t local = MachineTable_GetLocalId(p.header.source);
+    if (local == 0U) {
+      printf("[RX] up=%lu unknown src=%lu dropped\r\n",
+             (unsigned long)fw_millis(), (unsigned long)p.header.source);
+      return;
+    }
+    link_rssi[local - 1U] = rssi;
+    link_snr[local - 1U] = snr;
+    send_lora_debug(&p, 0, rssi, snr);
   }
   platform_fw_rx_isr(payload, size);
   printf("[RX] up=%lu rssi=%d snr=%d", (unsigned long)fw_millis(), (int)rssi,
@@ -176,6 +279,10 @@ int fw_radio_send(const uint8_t *buf, size_t len) {
   }
   printf("[TX] up=%lu start", (unsigned long)fw_millis());
   log_frame(buf, len);
+  Packet p;
+  if (is_base && decode_frame(buf, len, &p)) {
+    send_lora_debug(&p, 1, 0, 0);
+  }
   return 1;
 }
 
@@ -367,8 +474,9 @@ void LoraApp_Start(void) {
   if (!fw_is_base_station()) {
     ErrLog_RegisterSink(forward_error);
   } else {
-    // EchoNexus START / STOP -> LoRa (before CanApp_Start)
+    // EchoNexus START / STOP -> LoRa, state -> EchoNexus (before CanApp_Start)
     CanApp_RegisterRpdo1Cb(on_can_command);
+    CanApp_RegisterTelemetryCb(on_can_telemetry);
   }
 }
 

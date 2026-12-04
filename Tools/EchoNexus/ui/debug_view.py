@@ -4,7 +4,7 @@ import csv
 import datetime
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -47,8 +47,29 @@ from ui.theme import ROW_TINTS, pill_preset
 
 
 MESH_COLS = ["ID local", "ID machine", "État", "CMD", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
-LOG_COLS = ["Heure", "Dir", "COB-ID", "PDO", "Nœud (local · machine)", "Hex", "Décodage"]
-LOG_COL_CENTERED = 5  # colonnes centrées : Heure .. Nœud
+LOG_COLS = ["Heure PC", "RTC base", "Dir", "COB-ID", "PDO", "Nœud (local · machine)", "Hex", "Décodage"]
+LOG_COL_CENTERED = 6  # colonnes centrées : Heure PC .. Nœud
+
+
+def fmt_time(t: float, ms: bool = False) -> str:
+    """Heure locale du PC (la RTC base est en secondes unix, affichée pareil)."""
+    if t <= 0:
+        return "--"
+    txt = datetime.datetime.fromtimestamp(t).strftime("%H:%M:%S.%f" if ms else "%H:%M:%S")
+    return txt[:-3] if ms else txt
+
+
+def fmt_offset(seconds: float) -> str:
+    """Écart RTC base - PC : '+3 s', '-2 h 05 min', '-336 j'."""
+    sign = "+" if seconds >= 0 else "-"
+    s = abs(int(round(seconds)))
+    if s < 60:
+        return f"{sign}{s} s"
+    if s < 3600:
+        return f"{sign}{s // 60} min {s % 60:02d} s"
+    if s < 86400:
+        return f"{sign}{s // 3600} h {(s % 3600) // 60:02d} min"
+    return f"{sign}{s // 86400} j {(s % 86400) // 3600} h"
 MAX_ROWS = 800
 
 
@@ -57,7 +78,7 @@ class DebugView(QWidget):
         super().__init__(parent)
         self.mgr = mgr
         self._node_rows: Dict[int, int] = {}
-        self._frames: List[Tuple[DecodedFrame, str]] = []
+        self._frames: List[Tuple[DecodedFrame, str, str]] = []  # trame, nœuds, RTC base
         self._paused = False
         self._build_ui()
 
@@ -67,6 +88,13 @@ class DebugView(QWidget):
         self.mgr.frame_logged.connect(self._on_frame)
         self.mgr.machine_table_updated.connect(self._refresh_machine_ids)
         self._on_base_info(self.mgr.base_info)
+
+        # horloges PC / RTC base : avancent entre deux trames TIME
+        self._clock = QTimer(self)
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._refresh_clocks)
+        self._clock.start()
+        self._refresh_clocks()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
@@ -102,7 +130,7 @@ class DebugView(QWidget):
         bar.addStretch()
 
         self.cmb_filter = QComboBox()
-        self.cmb_filter.addItems(["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "RPDO3", "TPDO4", "HB", "RAW"])
+        self.cmb_filter.addItems(["TOUS", "EMCY", "RPDO1", "TPDO1", "RPDO2", "TPDO2", "TPDO3", "TIME", "RPDO3", "TPDO4", "HB", "RAW"])
         self.txt_search = QLineEdit()
         self.txt_search.setPlaceholderText("Filtrer (ex: SF7, #1, 0x1234ABCD, 0x181)...")
         self.txt_search.setMaximumWidth(220)
@@ -177,6 +205,8 @@ class DebugView(QWidget):
             ("machines", "Nœuds / Drops"),
             ("can_cnt", "Trames CAN (TX / RX)"),
             ("seen", "Dernière MAJ"),
+            ("pc_time", "Heure PC"),
+            ("rtc", "RTC base (écart PC)"),
         ]
         for idx, (key, caption) in enumerate(specs):
             row_base = (idx // 4) * 2
@@ -285,15 +315,29 @@ class DebugView(QWidget):
         q = self.txt_search.text().strip().lower()
         return not q or q in f"0x{f.arb_id:03x} {f.service} {nodes} {f.summary} {f.raw.hex(' ')}".lower()
 
+    def _refresh_clocks(self) -> None:
+        now = datetime.datetime.now().timestamp()
+        self._base_fields["pc_time"].setText(fmt_time(now))
+        b = self.mgr.base_info
+        if b.rtc_rx_time == 0.0:
+            self._base_fields["rtc"].setText("-- (pas de trame TIME)")
+        elif b.rtc_epoch == 0:
+            self._base_fields["rtc"].setText("RTC arrêtée")
+        else:
+            rtc = b.rtc_at(now)
+            day = datetime.datetime.fromtimestamp(rtc).strftime("%Y-%m-%d")
+            self._base_fields["rtc"].setText(f"{day} {fmt_time(rtc)} ({fmt_offset(rtc - now)})")
+
     def _on_frame(self, f: DecodedFrame) -> None:
         nodes = self._frame_nodes(f)
-        self._frames.append((f, nodes))
+        rtc = fmt_time(self.mgr.base_info.rtc_at(f.timestamp))
+        self._frames.append((f, nodes, rtc))
         if len(self._frames) > MAX_ROWS:
             self._frames.pop(0)
         if not self._paused and self._matches(f, nodes):
-            self._append_log_row(f, nodes)
+            self._append_log_row(f, nodes, rtc)
 
-    def _append_log_row(self, f: DecodedFrame, nodes: str) -> None:
+    def _append_log_row(self, f: DecodedFrame, nodes: str, rtc: str) -> None:
         if f.service == "EMCY":
             tint = ROW_TINTS["EMCY"]
         else:
@@ -303,8 +347,8 @@ class DebugView(QWidget):
             self.tbl_log.removeRow(0)
         r = self.tbl_log.rowCount()
         self.tbl_log.insertRow(r)
-        ts = datetime.datetime.fromtimestamp(f.timestamp).strftime("%H:%M:%S.%f")[:-3]
-        vals = [ts, f.direction, f"0x{f.arb_id:03X}", f.service, nodes, f.raw.hex(" ").upper(), f.summary]
+        vals = [fmt_time(f.timestamp, ms=True), rtc, f.direction, f"0x{f.arb_id:03X}", f.service, nodes,
+                f.raw.hex(" ").upper(), f.summary]
         for c, txt in enumerate(vals):
             item = QTableWidgetItem(txt)
             item.setBackground(tint)
@@ -324,9 +368,9 @@ class DebugView(QWidget):
 
     def _rebuild_log(self) -> None:
         self.tbl_log.setRowCount(0)
-        for f, nodes in self._frames:
+        for f, nodes, rtc in self._frames:
             if self._matches(f, nodes):
-                self._append_log_row(f, nodes)
+                self._append_log_row(f, nodes, rtc)
 
     def _export_csv(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Exporter log CANopen", "echolink_debug.csv", "CSV (*.csv)")
@@ -335,6 +379,7 @@ class DebugView(QWidget):
         with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(LOG_COLS)
-            for f, nodes in self._frames:
+            for f, nodes, rtc in self._frames:
                 ts = datetime.datetime.fromtimestamp(f.timestamp).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-                w.writerow([ts, f.direction, f"0x{f.arb_id:03X}", f.service, nodes, f.raw.hex(" ").upper(), f.summary])
+                w.writerow([ts, rtc, f.direction, f"0x{f.arb_id:03X}", f.service, nodes,
+                            f.raw.hex(" ").upper(), f.summary])

@@ -69,6 +69,7 @@ RADIO_ERR_LABELS: dict[int, str] = {
 
 class CobIdBase(IntEnum):
     EMCY = 0x080
+    TIME = 0x100
     TPDO1 = 0x180
     RPDO1 = 0x200
     TPDO2 = 0x280
@@ -201,6 +202,12 @@ class BaseInfoPayload:
     active_machines: int
     tx_dropped: int
     freq_mhz: float
+
+
+@dataclass
+class BaseTimePayload:
+    rtc_epoch: int  # RTC de la base, secondes unix (0 = RTC arrêtée)
+    uptime_ms: int
 
 
 @dataclass
@@ -351,6 +358,14 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
         st_txt = RADIO_STATE_LABELS.get(rstate, str(rstate))
         summary = f"Local [{role_txt} #{mid}] {freq_mhz:.1f}MHz {fmt_sf(sf)}/{bw_txt} TX={pwr}dBm {st_txt} | Nœuds={machines} Drop={drop}"
         return DecodedFrame(now, direction, arb_id, "TPDO3", node_id, data, p, summary)
+
+    if base == CobIdBase.TIME and n == 8:
+        rtc, up = struct.unpack("<II", data)
+        p = BaseTimePayload(rtc, up)
+        rtc_txt = "RTC arrêtée" if rtc == 0 else datetime.datetime.fromtimestamp(
+            rtc, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        return DecodedFrame(now, direction, arb_id, "TIME", node_id, data, p,
+                            f"Base RTC {rtc_txt} | up {up / 1000:.1f} s")
 
     if base == CobIdBase.RPDO3 and n == 6:
         c, lid, mid = struct.unpack("<BBI", data)

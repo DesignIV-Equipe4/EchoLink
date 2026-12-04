@@ -4,7 +4,6 @@ import datetime
 from typing import Optional
 
 from PySide6.QtCore import QSize
-from PySide6.QtGui import QValidator
 from PySide6.QtWidgets import (
     QButtonGroup,
     QComboBox,
@@ -37,15 +36,6 @@ STATE_VISUALS = {
     MachineState.STOPPING: ("ARRÊT EN COURS", "warn"),
     MachineState.STOP_FAILED: ("ÉCHEC ARRÊT", "danger"),
 }
-
-
-class NoZeroSpinBox(QSpinBox):
-    """QSpinBox laisse taper '0' sous le minimum (texte affiché != valeur envoyée) : refusé ici."""
-
-    def validate(self, text: str, pos: int):
-        if text.startswith("0"):
-            return (QValidator.State.Invalid, text, pos)
-        return super().validate(text, pos)
 
 
 class ControlView(QWidget):
@@ -124,16 +114,13 @@ class ControlView(QWidget):
 
         top = QHBoxLayout()
         top.setSpacing(10)
-        lbl_target = QLabel(f"Nœud cible (1–{MACHINE_TABLE_SIZE})", objectName="Muted")
+        lbl_target = QLabel("Machine cible", objectName="Muted")
 
-        self.spin_target = NoZeroSpinBox()
-        self.spin_target.setRange(1, MACHINE_TABLE_SIZE)
-        self.spin_target.setValue(1)
-        self.spin_target.setFixedHeight(32)
-        self.spin_target.setMinimumWidth(88)
-
-        # ID machine LoRa de la cible, depuis la table de la base
-        self.lbl_target_mid = QLabel("", objectName="MonoValue")
+        # machines appairées sur la base (onglet Appairage), donnée = ID local 1..16
+        self.cmb_target = QComboBox()
+        self.cmb_target.setPlaceholderText("Aucune machine appairée")
+        self.cmb_target.setFixedHeight(32)
+        self.cmb_target.setMinimumWidth(200)
 
         self.lbl_state_pill = QLabel("EN ATTENTE")
         self.lbl_state_pill.setStyleSheet(pill_preset("neutral"))
@@ -145,8 +132,7 @@ class ControlView(QWidget):
         self.lbl_rf_pill.setStyleSheet(pill_preset("muted"))
 
         top.addWidget(lbl_target)
-        top.addWidget(self.spin_target)
-        top.addWidget(self.lbl_target_mid)
+        top.addWidget(self.cmb_target)
         top.addSpacing(6)
         top.addWidget(self.lbl_state_pill)
         top.addWidget(self.lbl_cmd_pill)
@@ -297,11 +283,10 @@ class ControlView(QWidget):
 
     def _connect_signals(self) -> None:
         self.btn_mode_base.toggled.connect(self._on_role_changed)
-        self.btn_start.clicked.connect(lambda: self.mgr.send_start(self.spin_target.value()))
-        self.btn_stop.clicked.connect(lambda: self.mgr.send_stop(self.spin_target.value()))
-        self.spin_target.valueChanged.connect(self._refresh_selected_node)
-        self.spin_target.valueChanged.connect(self._refresh_target_mid)
-        self.mgr.machine_table_updated.connect(self._refresh_target_mid)
+        self.btn_start.clicked.connect(lambda: self.mgr.send_start(self._target()))
+        self.btn_stop.clicked.connect(lambda: self.mgr.send_stop(self._target()))
+        self.cmb_target.currentIndexChanged.connect(self._on_target_changed)
+        self.mgr.machine_table_updated.connect(self._refresh_targets)
         self.btn_sim_reset.clicked.connect(self.mgr.sim.reset)
 
         for w in [self.cmb_attempts, self.spin_delay, self.spin_thresh, self.spin_ok_rpm, self.spin_fail_rpm]:
@@ -317,11 +302,29 @@ class ControlView(QWidget):
         self.mgr.sim.updated.connect(self._on_sim_updated)
 
         self._set_controls_enabled(self.mgr.bus.connected)
-        self._refresh_target_mid()
+        self._refresh_targets()
 
-    def _refresh_target_mid(self) -> None:
-        mid = self.mgr.machine_id_of(self.spin_target.value())
-        self.lbl_target_mid.setText(f"0x{mid:08X}" if mid else "non appairé")
+    def _target(self) -> int:
+        """ID local de la machine choisie, 0 si aucune."""
+        data = self.cmb_target.currentData()
+        return int(data) if data is not None else 0
+
+    def _refresh_targets(self) -> None:
+        # garde la sélection si la machine est toujours appairée
+        keep = self._target()
+        self.cmb_target.blockSignals(True)
+        self.cmb_target.clear()
+        for i, mid in enumerate(self.mgr.machine_table):
+            if mid:
+                self.cmb_target.addItem(self.mgr.node_label(i + 1), i + 1)
+        idx = self.cmb_target.findData(keep)
+        self.cmb_target.setCurrentIndex(idx if idx >= 0 else (0 if self.cmb_target.count() else -1))
+        self.cmb_target.blockSignals(False)
+        self._on_target_changed()
+
+    def _on_target_changed(self) -> None:
+        self._set_controls_enabled(self.mgr.bus.connected)
+        self._refresh_selected_node()
 
     def _on_role_changed(self, is_base: bool) -> None:
         self.stack.setCurrentIndex(0 if is_base else 1)
@@ -344,7 +347,7 @@ class ControlView(QWidget):
         self._push_sim_settings()
 
     def _on_output_clicked(self, bit: int, name: str, btn: QPushButton, checked: bool) -> None:
-        ok = self.mgr.send_output_set(self.spin_target.value(), out_mask=bit, out_vals=bit if checked else 0)
+        ok = self.mgr.send_output_set(self._target(), out_mask=bit, out_vals=bit if checked else 0)
         if not ok:
             btn.blockSignals(True)
             btn.setChecked(not checked)
@@ -354,7 +357,7 @@ class ControlView(QWidget):
         btn.setText(f"{name}\n{'ON' if checked else 'OFF'}")
 
     def _refresh_selected_node(self) -> None:
-        node = self.mgr.nodes.get(self.spin_target.value())
+        node = self.mgr.nodes.get(self._target())
         if node:
             self._on_node_updated(node)
         else:
@@ -375,18 +378,19 @@ class ControlView(QWidget):
             btn.blockSignals(False)
 
     def _set_controls_enabled(self, connected: bool) -> None:
-        self.btn_start.setEnabled(connected)
-        self.btn_stop.setEnabled(connected)
+        enabled = connected and self._target() != 0
+        self.btn_start.setEnabled(enabled)
+        self.btn_stop.setEnabled(enabled)
         for _bit, name, btn in self._out_buttons:
-            btn.setEnabled(connected)
-            if not connected:
+            btn.setEnabled(enabled)
+            if not enabled:
                 btn.blockSignals(True)
                 btn.setChecked(False)
                 btn.setText(f"{name}\nOFF")
                 btn.blockSignals(False)
 
     def _on_node_updated(self, node: MeshNodeInfo) -> None:
-        if node.mesh_id != self.spin_target.value():
+        if node.mesh_id != self._target():
             return
         if node.last_error_code != 0:
             self.lbl_last_err.setText(f"Dernier échec (0x{node.last_error_code:04X}) : {node.last_error_text}")

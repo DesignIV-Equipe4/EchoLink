@@ -9,6 +9,7 @@ from core.can_bus import CanBus
 from core.simulator import EngineSimulator
 from protocols.canopen import (
     BaseInfoPayload,
+    BaseTimePayload,
     CanCommand,
     CmdStatus,
     DecodedFrame,
@@ -64,6 +65,16 @@ class BaseStationInfo:
     can_tx_count: int = 0
     can_rx_count: int = 0
     last_seen: float = 0.0
+    # trame TIME : RTC base + heure PC à la réception (pour l'extrapoler)
+    rtc_epoch: int = 0
+    rtc_rx_time: float = 0.0
+    uptime_ms: int = 0
+
+    def rtc_at(self, pc_time: float) -> float:
+        """RTC base estimée à l'heure PC donnée, 0 si inconnue."""
+        if self.rtc_epoch == 0 or self.rtc_rx_time == 0.0:
+            return 0.0
+        return self.rtc_epoch + (pc_time - self.rtc_rx_time)
 
 
 # EMCY : machine absente de la table de la base
@@ -229,6 +240,7 @@ class EchoLinkManager(QObject):
             self.sim.on_stm32_state(p, frame.node_id)
 
             node = self._get_node(p.machine_id)
+            prev = (node.state, node.cmd_status, node.last_seen)
             node.state = p.state if isinstance(p.state, MachineState) else MachineState.STOPPED
             try:
                 node.cmd_status = CmdStatus(p.status_or_phase)
@@ -243,14 +255,24 @@ class EchoLinkManager(QObject):
                 node.last_error_code = 0
                 node.last_error_text = ""
             self.node_updated.emit(node)
-            self.activity_event.emit(frame.summary)
+            # base : TPDO1 chaque seconde, fil d'activité seulement sur changement
+            if prev[2] == 0.0 or prev[:2] != (node.state, node.cmd_status):
+                self.activity_event.emit(f"{self.node_label(p.machine_id)} : {frame.summary}")
 
         elif isinstance(p, LoraDebugPayload):
-            node = self._get_node(p.src_id)
+            # côté machine de la trame : dst en TX (base -> machine), src en RX
+            mesh_id = p.dst_id if p.is_tx else p.src_id
+            # TX seul ne crée pas de ligne : la machine n'a encore rien rapporté
+            if not 1 <= mesh_id <= MACHINE_TABLE_SIZE or (p.is_tx and mesh_id not in self.nodes):
+                self.lora_debug_received.emit(p, frame.timestamp)
+                self.base_info_updated.emit(self.base_info)
+                return
+            node = self._get_node(mesh_id)
             if 5 <= p.sf <= 12:
                 node.sf = p.sf
-            node.rssi_dbm = p.rssi_dbm
-            node.snr_db = p.snr_db
+            if not p.is_tx:  # RSSI / SNR mesurés seulement en réception
+                node.rssi_dbm = p.rssi_dbm
+                node.snr_db = p.snr_db
             node.last_ttl = p.ttl
             node.tx_pwr_dbm = p.tx_pwr_dbm
             node.tx_dropped = p.tx_dropped
@@ -273,6 +295,12 @@ class EchoLinkManager(QObject):
             b.active_machines = p.active_machines
             b.tx_dropped = p.tx_dropped
             b.last_seen = frame.timestamp
+
+        elif isinstance(p, BaseTimePayload):
+            b = self.base_info
+            b.rtc_epoch = p.rtc_epoch
+            b.uptime_ms = p.uptime_ms
+            b.rtc_rx_time = frame.timestamp
 
         elif isinstance(p, TableEntryPayload):
             if frame.node_id == self.local_can_id:
