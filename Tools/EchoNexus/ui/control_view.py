@@ -313,8 +313,7 @@ class ControlView(QWidget):
             else:
                 w.currentIndexChanged.connect(self._push_sim_settings)
 
-        self.mgr.bus.connection_changed.connect(lambda ok, _: self._set_controls_enabled(ok))
-        self.mgr.bus.connection_changed.connect(lambda _ok, _info: self._refresh_sim_stream())
+        self.mgr.bus.connection_changed.connect(self._on_bus_connection_changed)
         self.mgr.node_updated.connect(self._on_node_updated)
         self.mgr.activity_event.connect(self._append_feed)
         self.mgr.sim.event_logged.connect(self._append_feed)
@@ -351,15 +350,24 @@ class ControlView(QWidget):
         self._push_sim_settings()
 
     def _push_sim_settings(self) -> None:
+        self._apply_sim_settings(self.btn_mode_sim.isChecked())
+
+    def _apply_sim_settings(self, active: bool) -> None:
         self.mgr.sim.apply_settings(
             SimSettings(
-                active=self.btn_mode_sim.isChecked(),
+                active=active,
                 start_delay_s=self.spin_delay.value(),
                 should_pass=bool(self.cmb_result.currentData()),
                 rpm_threshold=self.spin_rpm_threshold.value(),
             )
         )
         self._refresh_sim_stream()
+
+    def _on_bus_connection_changed(self, connected: bool, _info: str) -> None:
+        self._set_controls_enabled(connected)
+        self._apply_sim_settings(connected and self.btn_mode_sim.isChecked())
+        if not connected:
+            self.mgr.sim.stop()
 
     def _refresh_sim_stream(self) -> None:
         if not self.btn_mode_sim.isChecked():

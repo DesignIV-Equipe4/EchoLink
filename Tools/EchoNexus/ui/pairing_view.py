@@ -114,6 +114,12 @@ class PairingView(QWidget):
         self.txt_machine.returnPressed.connect(self._on_set)
         self.tbl.itemSelectionChanged.connect(self._on_row_selected)
 
+    def reset(self) -> None:
+        self.tbl.clearSelection()
+        self.spin_local.setValue(1)
+        self.txt_machine.clear()
+        self._refresh()
+
     def _refresh(self) -> None:
         for i, mid in enumerate(self.mgr.machine_table):
             vals = [f"#{i + 1}", f"0x{mid:08X}" if mid else "--", str(mid) if mid else "--"]

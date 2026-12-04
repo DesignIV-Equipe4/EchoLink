@@ -201,6 +201,8 @@ class EchoLinkManager(QObject):
     def _on_connection_changed(self, connected: bool, _info: str) -> None:
         self.table_loaded = False
         if connected:
+            self.machine_table = [0] * MACHINE_TABLE_SIZE
+            self._read_seen = set()
             self.rtc_sync()
             self.table_read()
         self.machine_table_updated.emit()

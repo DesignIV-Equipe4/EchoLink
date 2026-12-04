@@ -32,7 +32,7 @@ class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("EchoNexus")
-        self.setFixedSize(1080, 800)
+        self.setFixedSize(1200, 800)
         self.setStyleSheet(STYLESHEET)
 
         self.mgr = EchoLinkManager(self)
@@ -161,6 +161,8 @@ class MainWindow(QMainWindow):
             self.mgr.bus.connect_device(backend, self.cmb_dev.currentText().strip(), br)
 
     def _on_conn_changed(self, ok: bool, info: str) -> None:
+        if ok:
+            self.pairing_view.reset()
         self._set_led(ok)
         self.btn_conn.setText("Déconnecter" if ok else "Connecter")
         self.btn_conn.setObjectName("Danger" if ok else "Success")
