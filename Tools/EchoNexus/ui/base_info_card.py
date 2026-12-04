@@ -37,19 +37,19 @@ _FIELDS = [
     ("mesh_id", "Mesh ID / CAN #"),
     ("mod", "Modulation (SF / BW)"),
     ("freq", "Fréquence"),
-    ("tx_pwr", "TX Power / Boost"),
+    ("tx_pwr", "TX Power / RX Boost"),
     ("rstate", "État radio"),
     ("machines", "Nœuds / Drops"),
     ("can_cnt", "Trames CAN (TX / RX)"),
     ("seen", "Dernière MAJ"),
     ("pc_time", "Heure PC"),
-    ("rtc", "RTC base (écart PC)"),
+    ("rtc", "RTC base"),
 ]
 _COLS = 5
 
 
 class BaseInfoCard(QFrame):
-    """Carte « Poste de base actuel » : télémétrie TPDO3 / TIME du nœud local."""
+    """Carte « Poste de base » : télémétrie TPDO3 / TIME du nœud local."""
 
     def __init__(self, mgr: EchoLinkManager, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent, objectName="Card")
@@ -75,7 +75,6 @@ class BaseInfoCard(QFrame):
 
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        hdr.addWidget(QLabel("Poste de base actuel (local)", objectName="Title"))
         self.lbl_role = QLabel("RÔLE : --")
         self.lbl_role.setStyleSheet(pill_preset("neutral"))
         self.lbl_radio_err = QLabel("RADIO : --")
@@ -144,7 +143,7 @@ class BaseInfoCard(QFrame):
         self._fields["pc_time"].setText(fmt_time(now))
         b = self.mgr.base_info
         if b.rtc_rx_time == 0.0:
-            self._fields["rtc"].setText("-- (pas de trame TIME)")
+            self._fields["rtc"].setText("--")
         elif b.rtc_epoch == 0:
             self._fields["rtc"].setText("RTC arrêtée")
         else:
