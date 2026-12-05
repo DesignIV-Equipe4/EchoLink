@@ -1,6 +1,7 @@
 #include "Comm/can_app.h"
 #include "Drivers/isow1044.h"
 #include "Systems/error_log.h"
+#include "Systems/iwdg.h"
 #include "Systems/machine_table.h"
 #include "cmsis_os2.h"
 #include <stdio.h>
@@ -15,6 +16,8 @@
 #define CAN_FLAG_TX             (1U << 1U)
 
 extern isow1044_t isow1044_dev;
+extern iwdg_t iwdg_dev;
+
 
 typedef struct {
     CAN_RxHeaderTypeDef header;
@@ -199,6 +202,8 @@ static void CanApp_Task(void *argument) {
                 CanApp_DrainTxQueue();
             }
         }
+        // watchdog heartbeat: CAN task is alive
+        (void)Iwdg_Heartbeat(&iwdg_dev, IWDG_HEARTBEAT_CAN_TASK);
     }
 }
 
@@ -206,10 +211,11 @@ static void CanApp_Task(void *argument) {
 uint8_t CanApp_Init(bool is_base) {
     isow1044_error_t err = ISOW1044_Init(&isow1044_dev);
     if(err != ISOW1044_OK) {
-        // board runs without CAN (e.g. no ISOW1044 fitted)
+        // board runs without CAN - ONLY TEST
         can_ready = false;
         printf("[WARN] CAN init failed (err=%u), running without CAN\r\n", (unsigned int)err);
         ErrLog_PushLocal(ERR_FROM_CAN_HW(err), 0U, 0U);
+
         return (uint8_t)err;
     }
 

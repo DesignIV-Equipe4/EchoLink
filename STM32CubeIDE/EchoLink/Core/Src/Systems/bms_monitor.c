@@ -2,6 +2,7 @@
 #include "Comm/lora_app.h"
 #include "FreeRTOS.h"
 #include "Systems/error_log.h"
+#include "Systems/iwdg.h"
 #include "cmsis_os2.h"
 #include "main.h"
 #include "task.h"
@@ -15,6 +16,9 @@ static uint64_t bms_task_stack[256]; // 2 KB, uint64_t for 8-byte alignment
 
 // written by bmsTask, read by loraTask
 static BatteryInfo battery = {.soc = BATTERY_SOC_UNKNOWN};
+
+extern iwdg_t iwdg_dev;
+
 
 static void set_battery(BatteryInfo b) {
   taskENTER_CRITICAL();
@@ -94,6 +98,8 @@ static void bms_task(void *argument) {
       }
     }
 
+    // watchdog heartbeat: bms task is alive
+    (void)Iwdg_Heartbeat(&iwdg_dev, IWDG_HEARTBEAT_BMS_TASK);
     osDelay(BMS_POLL_MS);
   }
 }

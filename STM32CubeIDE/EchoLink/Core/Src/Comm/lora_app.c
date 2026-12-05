@@ -16,6 +16,7 @@
 #include "Systems/bms_monitor.h"
 #include "Systems/error_log.h"
 #include "Systems/hw_crc.h"
+#include "Systems/iwdg.h"
 #include "Systems/machine_table.h"
 #include "cmsis_os2.h"
 #include "main.h"
@@ -26,6 +27,7 @@ extern RNG_HandleTypeDef hrng;
 // radio instance and its config live in main.c (USER CODE PV)
 extern radio_t radio_dev;
 extern const radio_lora_config_t radio_cfg_dev;
+extern iwdg_t iwdg_dev;
 
 #define LOOP_PERIOD_MS 10U
 #define TELEMETRY_PERIOD_MS 30000U
@@ -492,7 +494,11 @@ static void lora_task(void *argument) {
         }
       } else {
         if (cmd.kind == PAYLOAD_START) {
-          osDelay(TEST_REMOTE_START_DELAY_MS);
+          for(uint32_t elapsed_ms = 0U; elapsed_ms < TEST_REMOTE_START_DELAY_MS; elapsed_ms += LOOP_PERIOD_MS) {
+            // watchdog heartbeat: lora task is alive
+        	(void)Iwdg_Heartbeat(&iwdg_dev, IWDG_HEARTBEAT_LORA_TASK);
+            osDelay(LOOP_PERIOD_MS);
+          }
         }
         node_send_command(&node, cmd.machine_id, (PayloadKind)cmd.kind);
       }
@@ -507,6 +513,9 @@ static void lora_task(void *argument) {
     platform_fw_poll(&node);
     check_mesh_errors();
     check_new_machines();
+
+    // watchdog heartbeat: lora task is alive
+    (void)Iwdg_Heartbeat(&iwdg_dev, IWDG_HEARTBEAT_LORA_TASK);
   }
 }
 

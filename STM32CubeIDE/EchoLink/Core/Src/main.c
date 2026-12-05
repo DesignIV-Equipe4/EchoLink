@@ -23,6 +23,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "Systems/power_management.h"
+#include "Systems/iwdg.h"
 #include "Drivers/isow1044.h"
 #include "Drivers/radio.h"
 #include "Drivers/bms.h"
@@ -58,6 +59,8 @@ CAN_HandleTypeDef hcan1;
 
 CRC_HandleTypeDef hcrc;
 
+IWDG_HandleTypeDef hiwdg;
+
 LPTIM_HandleTypeDef hlptim1;
 LPTIM_HandleTypeDef hlptim2;
 
@@ -77,8 +80,8 @@ const osThreadAttr_t defaultTask_attributes = {
 /* USER CODE BEGIN PV */
 
 const radio_lora_config_t radio_cfg_dev = {
-    .freq_hz        = 433000000UL,					// 433.92MHz
-    .tx_power_dbm   = SX1268_TX_PWR_24DBM_SETPOINT, // 24dBm -> dynamically adjusted
+    .freq_hz        = 433000000UL,					// 433.00 MHz
+    .tx_power_dbm   = SX1268_TX_PWR_24DBM_SETPOINT, // 24dBm
     .sf             = SX1268_LORA_SF7,             	// SF7
     .bw             = SX1268_LORA_BW_125,          	// 125kHz
     .cr             = SX1268_LORA_CR_4_5,          	// 4/5
@@ -90,7 +93,7 @@ const radio_lora_config_t radio_cfg_dev = {
     .invert_iq      = false,                       	// Default polarity
     .public_network = false,                       	// Private SyncWord
     .rx_continuous  = true,                        	// Always listen
-    .rx_boosted     = true,                        	// LNA boosted -> dynamically adjusted
+    .rx_boosted     = true,                        	// LNA boosted
     .tx_timeout_ms  = 3000U                        	// Watchdog hardware Tx
 };
 
@@ -126,6 +129,10 @@ bms_t bms_dev = {
 		.host_addr = BMS_HOST_ADDR
 };
 
+iwdg_t iwdg_dev = {
+		.hiwdg = &hiwdg
+};
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -138,6 +145,7 @@ static void MX_LPTIM1_Init(void);
 static void MX_LPTIM2_Init(void);
 static void MX_CRC_Init(void);
 static void MX_RNG_Init(void);
+static void MX_IWDG_Init(void);
 void StartDefaultTask(void *argument);
 
 /* USER CODE BEGIN PFP */
@@ -225,10 +233,17 @@ int main(void)
   MX_LPTIM2_Init();
   MX_CRC_Init();
   MX_RNG_Init();
+  MX_IWDG_Init();
   /* USER CODE BEGIN 2 */
 
+  bool was_iwdg_reset = Iwdg_WasResetByWatchdog(true);
   bool is_base = fw_is_base_station();
   uint32_t local_id = is_base ? BASE_ID : fw_machine_id();
+
+  uint32_t required_tasks = is_base ? (IWDG_HEARTBEAT_DEFAULT_TASK | IWDG_HEARTBEAT_LORA_TASK | IWDG_HEARTBEAT_CAN_TASK) : IWDG_HEARTBEAT_ALL_TASKS;
+  if(Iwdg_Init(&iwdg_dev, required_tasks) != IWDG_STATUS_OK) {
+    Error_Handler();
+  }
 
   if(is_base) {
       printf("[INFO] starting as base (id: %lu)\n", (unsigned long)local_id);
@@ -244,6 +259,10 @@ int main(void)
   err_log_rtc_fn_t rtc_fn = is_base ? BaseRtc_GetEpoch : NULL;
   ErrLog_Init(is_base, local_id, rtc_fn);
 
+  if(was_iwdg_reset) {
+    printf("[WARN] system recovered from IWDG reset\n");
+  }
+
   // radio init + config
   // TODO: check if we want radio_dev and radio_cfg_dev to be in lora_app?
   if(!LoraApp_Init()) {
@@ -251,7 +270,9 @@ int main(void)
   }
 
   // not fatal: boards without an ISOW1044 still boot, without CAN
-  (void)CanApp_Init(is_base);
+  if(CanApp_Init(is_base) != ISOW1044_OK) {
+	(void)Iwdg_DisableTask(&iwdg_dev, IWDG_HEARTBEAT_CAN_TASK);
+  }
 
   HAL_LPTIM_PWM_Start(&hlptim2, 47999, 16000); // 1s on - 0.5s off
 
@@ -283,6 +304,7 @@ int main(void)
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
   LoraApp_Start();
+
   if (!is_base) {
 	if(BMS_Init(&bms_dev) != BMS_OK) {
 		Error_Handler();
@@ -293,6 +315,7 @@ int main(void)
   if(!CanApp_Start()) {
 	  Error_Handler();
   }
+  
   /* USER CODE END RTOS_THREADS */
 
   /* USER CODE BEGIN RTOS_EVENTS */
@@ -350,9 +373,9 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
-	  //Error_Handler();
-	  HAL_RCC_DeInit();
-	  SystemClock_ConfigHSI();
+	//Error_Handler();
+	HAL_RCC_DeInit();
+    SystemClock_ConfigHSI();
   }
 
   /** Initializes the CPU, AHB and APB buses clocks
@@ -435,6 +458,35 @@ static void MX_CRC_Init(void)
   /* USER CODE BEGIN CRC_Init 2 */
 
   /* USER CODE END CRC_Init 2 */
+
+}
+
+/**
+  * @brief IWDG Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_IWDG_Init(void)
+{
+
+  /* USER CODE BEGIN IWDG_Init 0 */
+
+  /* USER CODE END IWDG_Init 0 */
+
+  /* USER CODE BEGIN IWDG_Init 1 */
+
+  /* USER CODE END IWDG_Init 1 */
+  hiwdg.Instance = IWDG;
+  hiwdg.Init.Prescaler = IWDG_PRESCALER_128;
+  hiwdg.Init.Window = 4095;
+  hiwdg.Init.Reload = 4095;
+  if (HAL_IWDG_Init(&hiwdg) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN IWDG_Init 2 */
+
+  /* USER CODE END IWDG_Init 2 */
 
 }
 
@@ -708,16 +760,8 @@ void StartDefaultTask(void *argument)
   /* Infinite loop */
   for(;;)
   {
-	  /*
-	  Radio_IrqProcess(&radio_dev);
-
-	  snprintf(tx_buffer, sizeof(tx_buffer), "Ping LoRa #%lu", msg_counter++);
-	  Radio_Send(&radio_dev, (uint8_t *)tx_buffer, (uint8_t)strlen(tx_buffer));
-
-	  osDelay(2000);
-	  */
-
-	  osDelay(1); // radio is polled by loraTask
+	(void)Iwdg_Heartbeat(&iwdg_dev, IWDG_HEARTBEAT_DEFAULT_TASK);
+    osDelay(10); // radio is polled by loraTask
   }
   /* USER CODE END 5 */
 }
