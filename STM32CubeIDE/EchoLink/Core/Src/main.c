@@ -444,7 +444,10 @@ static void MX_CAN1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN CAN1_Init 2 */
-
+  // frames leave in the order canTask queued them, not lowest id first:
+  // LORA_RAW segments then their TPDO2 (still in init mode, HAL_CAN_Start in ISOW1044_Init)
+  hcan1.Init.TransmitFifoPriority = ENABLE;
+  SET_BIT(hcan1.Instance->MCR, CAN_MCR_TXFP);
   /* USER CODE END CAN1_Init 2 */
 
 }

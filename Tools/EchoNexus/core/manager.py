@@ -16,6 +16,9 @@ from protocols.canopen import (
     CmdStatus,
     DecodedFrame,
     LoraDebugPayload,
+    LoraPacket,
+    LoraRawSegment,
+    MACHINE_STATE_LABELS,
     MachineState,
     MachineStatePayload,
     EmcyLogPayload,
@@ -30,10 +33,12 @@ from protocols.canopen import (
     encode_rpdo1,
     encode_rpdo3,
     encode_rpdo4,
+    fmt_cmd_status,
     fmt_machine_id,
     fmt_outputs,
     fmt_start_fail,
     fmt_start_phase,
+    decode_lora_packet,
 )
 from protocols.error_codes import ErrSeverity
 
@@ -78,8 +83,9 @@ class BaseStationInfo:
     radio_error: int = 0
     active_machines: int = 0
     tx_dropped: int = 0
-    can_tx_count: int = 0
-    can_rx_count: int = 0
+    # paquets LoRa émis / reçus par la base (un TPDO2 chacun)
+    lora_tx_count: int = 0
+    lora_rx_count: int = 0
     last_seen: float = 0.0
     # trame TIME : RTC base + heure PC à la réception (pour l'extrapoler)
     rtc_epoch: int = 0
@@ -122,6 +128,10 @@ class EchoLinkManager(QObject):
         self.machine_table: List[int] = [0] * MACHINE_TABLE_SIZE
         self.table_loaded = False
         self._read_seen: set[int] = set()
+        # LORA_RAW en cours de réassemblage, puis paquet complet en attente de son TPDO2
+        self._raw_tag: Optional[int] = None
+        self._raw_segs: Dict[int, bytes] = {}
+        self._raw_packet: Optional[LoraPacket] = None
 
         self._table_timer = QTimer(self)
         self._table_timer.setSingleShot(True)
@@ -158,19 +168,19 @@ class EchoLinkManager(QObject):
     def send_start(self, target_mesh_id: int) -> bool:
         ok = self.bus.send(*encode_rpdo1(self.local_can_id, CanCommand.START, target_mesh_id))
         if ok:
-            self.activity_event.emit(f"TX START -> {self.node_label(target_mesh_id)}")
+            self.activity_event.emit(f"TX START → {self.node_label(target_mesh_id)}")
         return ok
 
     def send_stop(self, target_mesh_id: int) -> bool:
         ok = self.bus.send(*encode_rpdo1(self.local_can_id, CanCommand.STOP, target_mesh_id))
         if ok:
-            self.activity_event.emit(f"TX STOP -> {self.node_label(target_mesh_id)}")
+            self.activity_event.emit(f"TX STOP → {self.node_label(target_mesh_id)}")
         return ok
 
     def send_output_set(self, target_mesh_id: int, out_mask: int, out_vals: int) -> bool:
         ok = self.bus.send(*encode_rpdo1(self.local_can_id, CanCommand.OUTPUT_SET, target_mesh_id, out_mask, out_vals))
         if ok:
-            self.activity_event.emit(f"TX OUTPUT_SET -> {self.node_label(target_mesh_id)} ({fmt_outputs(out_vals, out_mask)})")
+            self.activity_event.emit(f"TX SORTIES → {self.node_label(target_mesh_id)} ({fmt_outputs(out_vals, out_mask)})")
         return ok
 
     # ---- Table machines (base) ----
@@ -216,8 +226,15 @@ class EchoLinkManager(QObject):
         if connected:
             self.machine_table = [0] * MACHINE_TABLE_SIZE
             self._read_seen = set()
-            self.rtc_sync()
-            self.table_read()
+            peer = self.bus.peer
+            if peer is not None and not peer.is_base:
+                # machine (simulateur J1939) : ni RTC ni table, rien n'y répondrait
+                self.activity_event.emit(f"Connecté à une MACHINE (protocole {peer.version_text})")
+            else:
+                if peer is not None:
+                    self.activity_event.emit(f"Connecté à la BASE (protocole {peer.version_text})")
+                self.rtc_sync()
+                self.table_read()
         self.machine_table_updated.emit()
 
     def _on_table_timeout(self) -> None:
@@ -243,6 +260,8 @@ class EchoLinkManager(QObject):
             if len(self._read_seen) == MACHINE_TABLE_SIZE:
                 self.table_loaded = True
                 self._read_seen = set()
+                used = sum(1 for m in self.machine_table if m)
+                self.activity_event.emit(f"Table machines lue : {used}/{MACHINE_TABLE_SIZE} appairées")
             else:
                 self._table_timer.start()  # attend la suite de la lecture
         self.machine_table_updated.emit()
@@ -256,6 +275,16 @@ class EchoLinkManager(QObject):
             self.nodes[mesh_id] = MeshNodeInfo(mesh_id=mesh_id)
         return self.nodes[mesh_id]
 
+    def _node_event(self, node: MeshNodeInfo) -> str:
+        """Ligne du fil pour un changement d'état machine (le détail brut est dans Débogage)."""
+        state = MACHINE_STATE_LABELS.get(node.state, node.state.name)
+        parts = [f"{self.node_label(node.mesh_id)} : {'PERDUE · ' if node.lost else ''}{state}"]
+        if node.rpm != RPM_UNKNOWN:
+            parts.append(f"{node.rpm} RPM")
+        if node.cmd_status != CmdStatus.NONE:
+            parts.append(f"CMD {fmt_cmd_status(node.cmd_status, node.cmd_result)}")
+        return " · ".join(parts)
+
     @staticmethod
     def _start_event(p: StartInfoPayload) -> str:
         """Ligne du fil pour un changement de progression du démarrage."""
@@ -268,15 +297,43 @@ class EchoLinkManager(QObject):
             return f"essai {p.attempt_text} échoué : {fmt_start_fail(p.fail)}"
         return f"essai {p.attempt_text} · {fmt_start_phase(p.phase)}"
 
+    def _on_lora_raw(self, s: LoraRawSegment) -> None:
+        """Réassemble le contenu d'un paquet LoRa ; un segment perdu fait abandonner le paquet."""
+        if s.tag != self._raw_tag:
+            self._raw_tag, self._raw_segs = s.tag, {}
+        if not 0 <= s.index < s.count:
+            return
+        self._raw_segs[s.index] = s.data
+        if len(self._raw_segs) < s.count:
+            return
+        body = b"".join(self._raw_segs[i] for i in range(s.count))
+        self._raw_tag, self._raw_segs = None, {}
+        self._raw_packet = decode_lora_packet(body)
+
+    def _take_lora_packet(self, p: LoraDebugPayload) -> Optional[LoraPacket]:
+        """Contenu du paquet décrit par ce TPDO2 : le firmware l'envoie juste avant, dans l'ordre (TXFP)."""
+        pkt, self._raw_packet = self._raw_packet, None
+        if pkt is None or pkt.kind != p.kind or pkt.ttl != p.ttl:
+            return None  # contenu perdu ou d'un autre paquet
+        return pkt
+
     def _on_frame(self, frame: DecodedFrame) -> None:
+        p = frame.payload
+        if isinstance(p, LoraRawSegment):
+            # consommé ici : rendu dans l'infobulle du paquet LoRa, pas dans le journal CAN
+            self._on_lora_raw(p)
+            return
+        if isinstance(p, LoraDebugPayload):
+            p.packet = self._take_lora_packet(p)
         self.frame_logged.emit(frame)
         if frame.direction == "TX":
-            self.base_info.can_tx_count += 1
-            self.base_info_updated.emit(self.base_info)
             return
 
-        self.base_info.can_rx_count += 1
-        p = frame.payload
+        if isinstance(p, LoraDebugPayload):
+            if p.is_tx:
+                self.base_info.lora_tx_count += 1
+            else:
+                self.base_info.lora_rx_count += 1
 
         if isinstance(p, MachineStatePayload):
             node = self._get_node(p.machine_id)
@@ -299,7 +356,7 @@ class EchoLinkManager(QObject):
             self.node_updated.emit(node)
             # base : TPDO1 sur changement + renvoi complet à la connexion (RPDO4) ; fil seulement si état changé
             if prev[4] == 0.0 or prev[:4] != (node.state, node.cmd_status, node.cmd_result, node.lost):
-                self.activity_event.emit(f"{self.node_label(p.machine_id)} : {frame.summary}")
+                self.activity_event.emit(self._node_event(node))
 
         elif isinstance(p, StartInfoPayload):
             node = self._get_node(p.machine_id)
@@ -362,7 +419,8 @@ class EchoLinkManager(QObject):
         elif isinstance(p, TableEntryPayload):
             if frame.node_id == self.local_can_id:
                 self._on_table_entry(p)
-                self.activity_event.emit(frame.summary)
+                if p.cmd != TableCmd.READ:  # lecture : une ligne de bilan, pas 16
+                    self.activity_event.emit(frame.summary)
 
         elif isinstance(p, EmcyLogPayload):
             self.error_logs.append(p)
@@ -378,7 +436,7 @@ class EchoLinkManager(QObject):
 
             self.emcy_received.emit(p)
             self.activity_event.emit(
-                f"ERREUR {self.node_label(p.source_node_id)} [{p.decoded.domain_name}/{p.decoded.module_name}] : "
+                f"{p.decoded.severity_name} {self.node_label(p.source_node_id)} [{p.decoded.domain_name}/{p.decoded.module_name}] : "
                 f"{p.full_description} (det=0x{p.detail_lo:02X})"
             )
             if p.decoded.severity_id >= ErrSeverity.ERROR:

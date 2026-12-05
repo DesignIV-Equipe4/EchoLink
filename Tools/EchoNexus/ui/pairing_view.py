@@ -2,27 +2,23 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QFrame,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
 from core.manager import EchoLinkManager
 from protocols.canopen import MACHINE_TABLE_SIZE
+from ui.widgets import CONTROL_HEIGHT, Card, Column, make_table, pill, set_pill, table_item
 
-COLS = ["ID local", "ID machine (hex)", "ID machine (déc.)"]
+COLS = [Column("ID local", 90), Column("ID machine (hex)", 0), Column("ID machine (déc.)", 0)]
 
 
 def parse_machine_id(text: str) -> Optional[int]:
@@ -46,64 +42,46 @@ class PairingView(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 6, 0, 0)
-        root.setSpacing(10)
 
-        card = QFrame(objectName="Card")
-        lay = QVBoxLayout(card)
-        lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(10)
-
-        bar = QHBoxLayout()
-        bar.addWidget(QLabel("Appairage machines (base)", objectName="Title"))
-        bar.addStretch()
-        self.lbl_state = QLabel("", objectName="Muted")
-        bar.addWidget(self.lbl_state)
-        self.btn_read = QPushButton("Relire")
-        bar.addWidget(self.btn_read)
-        lay.addLayout(bar)
+        card = Card("Appairage des machines")
+        self.lbl_state = pill("NON CONNECTÉ", "muted")
+        self.btn_read = QPushButton("Relire la table")
+        self.btn_read.setFixedHeight(CONTROL_HEIGHT)
+        card.add_left(self.lbl_state)
+        card.add_right(self.btn_read)
 
         hint = QLabel(
-            "Seules les machines de cette table sont acceptées par la base. "
-            "L'id machine est un entier 32 bits (1..4294967295) et inscrit sur le boitier du module EchoLink. "
-            "L'id local est un entier 1..16 qui définit le mapping de la machine sur la base localement. "
-            "Réassigner un ID machine le retire de son ancien emplacement.",
+            "La base n'accepte que les machines de cette table. ID machine : inscrit sur le boîtier ; "
+            "un ID déjà appairé quitte son ancien emplacement.",
             objectName="Muted",
         )
         hint.setWordWrap(True)
-        lay.addWidget(hint)
+        card.body.addWidget(hint)
 
-        self.tbl = QTableWidget(MACHINE_TABLE_SIZE, len(COLS))
-        self.tbl.setHorizontalHeaderLabels(COLS)
-        self.tbl.verticalHeader().setVisible(False)
-        self.tbl.verticalHeader().setDefaultSectionSize(27)  # 16 lignes sans défilement
-        self.tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl = make_table(COLS, rows=MACHINE_TABLE_SIZE)
         self.tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        hdr = self.tbl.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        lay.addWidget(self.tbl, stretch=1)
+        card.body.addWidget(self.tbl, stretch=1)
 
         form = QHBoxLayout()
         form.setSpacing(8)
         self.spin_local = QSpinBox()
         self.spin_local.setRange(1, MACHINE_TABLE_SIZE)
+        self.spin_local.setPrefix("#")
         self.spin_local.setMinimumWidth(70)
         self.txt_machine = QLineEdit()
-        self.txt_machine.setPlaceholderText("décimal ou 0x...")
+        self.txt_machine.setPlaceholderText("ID machine : décimal ou 0x…")
         self.btn_set = QPushButton("Appairer", objectName="Primary")
         self.btn_delete = QPushButton("Supprimer")
         self.btn_clear = QPushButton("Tout effacer", objectName="Danger")
-        form.addWidget(QLabel(f"ID local (1–{MACHINE_TABLE_SIZE})", objectName="Muted"))
+        for w in (self.spin_local, self.txt_machine, self.btn_set, self.btn_delete, self.btn_clear):
+            w.setFixedHeight(CONTROL_HEIGHT)
+        form.addWidget(QLabel("ID local", objectName="Muted"))
         form.addWidget(self.spin_local)
-        form.addSpacing(6)
-        form.addWidget(QLabel("ID machine", objectName="Muted"))
         form.addWidget(self.txt_machine, stretch=1)
         form.addWidget(self.btn_set)
         form.addWidget(self.btn_delete)
         form.addWidget(self.btn_clear)
-        lay.addLayout(form)
+        card.body.addLayout(form)
 
         root.addWidget(card, stretch=1)
 
@@ -124,16 +102,14 @@ class PairingView(QWidget):
         for i, mid in enumerate(self.mgr.machine_table):
             vals = [f"#{i + 1}", f"0x{mid:08X}" if mid else "--", str(mid) if mid else "--"]
             for c, txt in enumerate(vals):
-                item = QTableWidgetItem(txt)
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.tbl.setItem(i, c, item)
+                self.tbl.setItem(i, c, table_item(txt))
         if not self.mgr.bus.connected:
-            self.lbl_state.setText("Non connecté")
+            set_pill(self.lbl_state, "NON CONNECTÉ", "muted")
         elif self.mgr.table_loaded:
             used = sum(1 for m in self.mgr.machine_table if m)
-            self.lbl_state.setText(f"{used}/{MACHINE_TABLE_SIZE} appairées")
+            set_pill(self.lbl_state, f"{used} / {MACHINE_TABLE_SIZE} APPAIRÉES", "muted")
         else:
-            self.lbl_state.setText("Table non lue")
+            set_pill(self.lbl_state, "TABLE NON LUE", "warn")
 
     def _on_row_selected(self) -> None:
         rows = self.tbl.selectionModel().selectedRows()

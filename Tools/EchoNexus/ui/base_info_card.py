@@ -4,11 +4,11 @@ import datetime
 from typing import Dict, Optional
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QLabel, QWidget
 
 from core.manager import BaseStationInfo, EchoLinkManager
 from protocols.canopen import LORA_BW_LABELS, RADIO_ERR_LABELS, RADIO_STATE_LABELS, fmt_sf
-from ui.theme import pill_preset
+from ui.widgets import Card, pill, set_pill
 
 
 def fmt_time(t: float, ms: bool = False) -> str:
@@ -32,27 +32,25 @@ def fmt_offset(seconds: float) -> str:
     return f"{sign}{s // 86400} j {(s % 86400) // 3600} h"
 
 
-# (clé, libellé) : 5 colonnes x 2 lignes
+# (clé, libellé) : 4 colonnes x 2 lignes
 _FIELDS = [
-    ("mesh_id", "Mesh ID / CAN #"),
-    ("mod", "Modulation (SF / BW)"),
+    ("mod", "Modulation"),
     ("freq", "Fréquence"),
-    ("tx_pwr", "TX Power / RX Boost"),
+    ("tx_pwr", "Puissance TX"),
     ("rstate", "État radio"),
-    ("machines", "Nœuds / Drops"),
-    ("can_cnt", "Trames CAN (TX / RX)"),
-    ("seen", "Dernière MAJ"),
-    ("pc_time", "Heure PC"),
-    ("rtc", "RTC base"),
+    ("machines", "Nœuds"),
+    ("lora_cnt", "Paquets LoRa"),
+    ("seen", "Dernière télémétrie"),
+    ("rtc", "RTC (écart au PC)"),
 ]
-_COLS = 5
+_COLS = 4
 
 
-class BaseInfoCard(QFrame):
-    """Carte « Poste de base » : télémétrie TPDO3 / TIME du nœud local."""
+class BaseInfoCard(Card):
+    """Carte EchoLink branchée en CAN : radio LoRa, nœuds, RTC (TPDO3 / TIME)."""
 
     def __init__(self, mgr: EchoLinkManager, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent, objectName="Card")
+        super().__init__("Carte EchoLink", parent)
         self.mgr = mgr
         self._fields: Dict[str, QLabel] = {}
         self._build_ui()
@@ -61,41 +59,23 @@ class BaseInfoCard(QFrame):
         self.mgr.bus.connection_changed.connect(self._on_conn_changed)
         self._on_base_info(self.mgr.base_info)
 
-        # horloges PC / RTC base : avancent entre deux trames TIME
+        # RTC base : avance entre deux trames TIME
         self._clock = QTimer(self)
         self._clock.setInterval(1000)
-        self._clock.timeout.connect(self._refresh_clocks)
+        self._clock.timeout.connect(self._refresh_clock)
         self._clock.start()
-        self._refresh_clocks()
+        self._refresh_clock()
 
     def _build_ui(self) -> None:
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 12, 16, 12)
-        lay.setSpacing(10)
-
-        hdr = QHBoxLayout()
-        hdr.setSpacing(8)
-        self.lbl_role = QLabel("RÔLE : --")
-        self.lbl_role.setStyleSheet(pill_preset("neutral"))
-        self.lbl_radio_err = QLabel("RADIO : --")
-        self.lbl_radio_err.setStyleSheet(pill_preset("neutral"))
-        self.lbl_bus = QLabel("CAN : DÉCONNECTÉ")
-        self.lbl_bus.setStyleSheet(pill_preset("neutral"))
-        hdr.addSpacing(6)
-        hdr.addWidget(self.lbl_role)
-        hdr.addWidget(self.lbl_radio_err)
-        hdr.addStretch()
-        hdr.addWidget(self.lbl_bus)
-        lay.addLayout(hdr)
-
-        sep = QFrame()
-        sep.setFixedHeight(1)
-        sep.setStyleSheet("background-color: #242938;")
-        lay.addWidget(sep)
+        self.lbl_role = pill("NON CONNECTÉE", "muted")
+        self.lbl_radio = pill("RADIO : --", "muted")
+        self.lbl_radio.setVisible(False)
+        self.add_left(self.lbl_role)
+        self.add_left(self.lbl_radio)
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(20)
-        grid.setVerticalSpacing(1)
+        grid.setVerticalSpacing(2)
         for idx, (key, caption) in enumerate(_FIELDS):
             row = (idx // _COLS) * 2
             col = idx % _COLS
@@ -107,46 +87,52 @@ class BaseInfoCard(QFrame):
             grid.addWidget(val, row + 1, col)
         for c in range(_COLS):
             grid.setColumnStretch(c, 1)
-        lay.addLayout(grid)
+        self.body.addLayout(grid)
 
-    def _on_conn_changed(self, ok: bool, info: str) -> None:
-        self.lbl_bus.setText(f"CAN : {info}" if ok else "CAN : DÉCONNECTÉ")
-        self.lbl_bus.setStyleSheet(pill_preset("success" if ok else "neutral"))
+    def _on_conn_changed(self, ok: bool, _info: str) -> None:
+        if not ok:
+            set_pill(self.lbl_role, "NON CONNECTÉE", "muted")
+            self.lbl_radio.setVisible(False)
+            for lbl in self._fields.values():
+                lbl.setText("--")
         self._on_base_info(self.mgr.base_info)
 
     def _on_base_info(self, b: BaseStationInfo) -> None:
         f = self._fields
-        f["can_cnt"].setText(f"{b.can_tx_count} TX / {b.can_rx_count} RX")
-
-        if not b.has_telemetry:
-            f["mesh_id"].setText(f"-- / CAN #{self.mgr.local_can_id}")
+        f["lora_cnt"].setText(f"{b.lora_tx_count} TX · {b.lora_rx_count} RX")
+        if not (b.has_telemetry and self.mgr.bus.connected):
             return
 
-        self.lbl_role.setText(f"RÔLE : {'BASE' if b.is_base else 'MACHINE'}")
-        self.lbl_role.setStyleSheet(pill_preset("info" if b.is_base else "neutral"))
-
+        if b.is_base:
+            set_pill(self.lbl_role, "BASE", "info")
+        else:
+            set_pill(self.lbl_role, f"MACHINE {self.mgr.node_label(b.local_mesh_id)}", "neutral")
         err_txt = RADIO_ERR_LABELS.get(b.radio_error, f"ERR({b.radio_error})")
-        self.lbl_radio_err.setText(f"RADIO : {err_txt}")
-        self.lbl_radio_err.setStyleSheet(pill_preset("success" if b.radio_error == 0 else "danger"))
+        set_pill(self.lbl_radio, f"RADIO : {err_txt}", "success" if b.radio_error == 0 else "danger")
+        self.lbl_radio.setVisible(True)
 
         bw_txt = LORA_BW_LABELS.get(b.bw_code, f"BW({b.bw_code})")
-        f["mesh_id"].setText(f"{self.mgr.node_label(b.local_mesh_id)} / CAN #{self.mgr.local_can_id}")
-        f["mod"].setText(f"{fmt_sf(b.sf)} / {bw_txt}")
+        f["mod"].setText(f"{fmt_sf(b.sf)} · {bw_txt}")
         f["freq"].setText(f"{b.freq_mhz:.1f} MHz" if b.freq_mhz > 0 else "--")
-        f["tx_pwr"].setText(f"{b.tx_pwr_dbm} dBm · {'BOOST' if b.rx_boosted else 'STD'}")
+        f["tx_pwr"].setText(f"{b.tx_pwr_dbm} dBm{' · RX boost' if b.rx_boosted else ''}")
         f["rstate"].setText(RADIO_STATE_LABELS.get(b.radio_state, str(b.radio_state)))
-        f["machines"].setText(f"{b.active_machines} actifs · {self.mgr.lost_count()} perdus · {b.tx_dropped} rejetés")
+        f["machines"].setText(f"{b.active_machines} actifs · {self.mgr.lost_count()} perdus")
+        f["machines"].setToolTip(f"{b.tx_dropped} paquets rejetés (file TX LoRa pleine)")
         f["seen"].setText(fmt_time(b.last_seen))
 
-    def _refresh_clocks(self) -> None:
-        now = datetime.datetime.now().timestamp()
-        self._fields["pc_time"].setText(fmt_time(now))
+    def _refresh_clock(self) -> None:
         b = self.mgr.base_info
-        if b.rtc_rx_time == 0.0:
-            self._fields["rtc"].setText("--")
-        elif b.rtc_epoch == 0:
-            self._fields["rtc"].setText("RTC arrêtée")
-        else:
-            rtc = b.rtc_at(now)
-            day = datetime.datetime.fromtimestamp(rtc).strftime("%Y-%m-%d")
-            self._fields["rtc"].setText(f"{day} {fmt_time(rtc)} ({fmt_offset(rtc - now)})")
+        lbl = self._fields["rtc"]
+        if b.rtc_rx_time == 0.0 or not self.mgr.bus.connected:
+            lbl.setText("--")
+            return
+        if b.rtc_epoch == 0:
+            lbl.setText("RTC arrêtée")
+            return
+        now = datetime.datetime.now().timestamp()
+        rtc = b.rtc_at(now)
+        dt = datetime.datetime.fromtimestamp(rtc)
+        # date seulement si elle n'est pas celle du PC
+        day = "" if dt.date() == datetime.date.today() else dt.strftime("%Y-%m-%d ")
+        lbl.setText(f"{day}{fmt_time(rtc)} ({fmt_offset(rtc - now)})")
+        lbl.setToolTip(dt.strftime("%Y-%m-%d %H:%M:%S"))

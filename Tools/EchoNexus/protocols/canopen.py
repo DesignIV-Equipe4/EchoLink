@@ -10,6 +10,9 @@ from protocols.error_codes import DecodedErrCode, ErrModule, decode_err_code
 from protocols.j1939 import decode_eec1, id_pgn, id_sa
 
 
+# CAN_PROTOCOL_VERSION (echolink_can_protocol.h), envoyée dans HELLO
+CAN_PROTOCOL_VERSION = (1, 8, 0)
+
 RPM_UNKNOWN = 0xFFFF
 
 OUT_STARTER = 1 << 0
@@ -84,7 +87,15 @@ class CobIdBase(IntEnum):
     RPDO3 = 0x400
     TPDO4 = 0x480
     RPDO4 = 0x500
+    HELLO_ACK = 0x580  # STM32 -> PC : réponse à HELLO (créneau TSDO)
+    HELLO = 0x600  # PC -> STM32 : poignée de main à l'ouverture du port (créneau RSDO)
+    LORA_RAW = 0x680  # base -> PC : contenu du paquet LoRa en segments, juste avant son TPDO2
     HEARTBEAT = 0x700
+
+class HelloRole(IntEnum):
+    MACHINE = 0
+    BASE = 1
+
 
 class CanCommand(IntEnum):
     START = 0
@@ -117,6 +128,17 @@ class MachineState(IntEnum):
     START_FAILED = 3
     STOPPING = 4
     STOP_FAILED = 5
+
+
+# libellés de l'interface (badges, fil d'activité) ; le débogage garde les noms du protocole
+MACHINE_STATE_LABELS: dict[int, str] = {
+    MachineState.STOPPED: "ARRÊTÉ",
+    MachineState.STARTING: "DÉMARRAGE",
+    MachineState.RUNNING: "DÉMARRÉ",
+    MachineState.START_FAILED: "ÉCHEC DÉMARRAGE",
+    MachineState.STOPPING: "ARRÊT EN COURS",
+    MachineState.STOP_FAILED: "ÉCHEC ARRÊT",
+}
 
 
 class CmdStatus(IntEnum):  # lora-comm node.h
@@ -202,6 +224,42 @@ class LoraPayloadKind(IntEnum):
     OUTPUT_SET = 3
 
 
+LORA_KIND_HELP: dict[int, str] = {
+    LoraPayloadKind.START: "Commande de démarrage : la machine lance sa séquence (vérif. J1939, klaxon, démarreur).",
+    LoraPayloadKind.STOP: "Commande d'arrêt moteur.",
+    LoraPayloadKind.REPORT: "Rapport d'état de la machine (état, phase, régime, batterie) ; "
+                            "porte l'acquittement quand il répond à une commande.",
+    LoraPayloadKind.OUTPUT_SET: "Forçage des sorties (pas encore envoyé en LoRa par le firmware).",
+}
+
+# TTL donné à chaque paquet émis (NodeConfig.default_ttl, lora_app.c) ;
+# chaque relais le décrémente : relais = LORA_DEFAULT_TTL - TTL reçu
+LORA_DEFAULT_TTL = 8
+
+# SNR minimal de démodulation LoRa par SF (SX126x)
+LORA_SNR_LIMIT_DB: dict[int, float] = {
+    5: -2.5, 6: -5.0, 7: -7.5, 8: -10.0, 9: -12.5, 10: -15.0, 11: -17.5, 12: -20.0,
+}
+
+
+def lora_snr_margin(sf: int, snr_db: int) -> Optional[float]:
+    """Marge du SNR sur la limite de démodulation du SF, None si SF inconnu."""
+    limit = LORA_SNR_LIMIT_DB.get(sf)
+    return None if limit is None else snr_db - limit
+
+
+def fmt_snr_margin(margin: float) -> str:
+    if margin >= 10:
+        quality = "bonne"
+    elif margin >= 5:
+        quality = "correcte"
+    elif margin >= 0:
+        quality = "faible"
+    else:
+        quality = "sous la limite"
+    return f"{margin:+.1f} dB ({quality})"
+
+
 @dataclass
 class CmdPayload:
     cmd: CanCommand
@@ -253,6 +311,68 @@ class StartInfoPayload:
         return f"{self.attempt}/{self.max_attempts}" if self.attempt else "--"
 
 
+# ---- Contenu LoRa (LORA_RAW) : paquet lora-comm tel qu'émis, sans CRC ----
+LORA_BASE_ID = 0  # BASE_ID lora-comm
+LORA_RAW_SEG_DATA = 6
+BATTERY_SOC_UNKNOWN = 0xFF
+
+
+@dataclass
+class LoraRawSegment:
+    tag: int  # identique pour tous les segments d'un paquet
+    index: int
+    count: int
+    data: bytes
+
+
+@dataclass
+class LoraReport:
+    ack_id: int  # id du paquet commande acquitté, 0 = rapport spontané
+    result: int  # CmdResult de la commande acquittée
+    state: Any  # MachineState (ou int)
+    phase: int  # StartPhase
+    attempt: int  # essai de démarrage, 0 hors démarrage
+    fail: int  # StartFail du dernier essai échoué
+    rpm: int  # RPM_UNKNOWN si pas de lecture récente
+    error_code: int  # 0 = aucune erreur liée
+    error_detail: int
+    soc: int  # %, BATTERY_SOC_UNKNOWN sans lecture récente
+    voltage_dv: int  # 0.1 V
+    current_da: int  # 0.1 A, signé
+
+
+@dataclass
+class LoraPacket:
+    source: int  # ID LoRa 32 bits, 0 = base
+    dest: int
+    packet_id: int
+    ttl: int
+    kind: Any  # LoraPayloadKind (ou int)
+    report: Optional[LoraReport]  # REPORT seulement
+    raw: bytes
+
+
+def decode_lora_packet(body: bytes) -> Optional[LoraPacket]:
+    """Paquet lora-comm sans CRC (packet_decode, protocol.c), None si invalide."""
+    if len(body) < 14:
+        return None
+    source, dest, pid, ttl, kind = struct.unpack_from("<IIIBB", body)
+    report = None
+    if kind in (LoraPayloadKind.START, LoraPayloadKind.STOP):
+        if len(body) != 14:
+            return None
+    elif kind == LoraPayloadKind.REPORT:
+        if len(body) != 34:
+            return None
+        (ack, result, state, phase, attempt, fail, rpm, err, det,
+         soc, volt, cur) = struct.unpack_from("<IBBBBBHHHBHh", body, 14)
+        report = LoraReport(ack, result, _enum(MachineState, state), phase, attempt, fail, rpm,
+                            err, det, soc, volt, cur)
+    else:
+        return None
+    return LoraPacket(source, dest, pid, ttl, _enum(LoraPayloadKind, kind), report, bytes(body))
+
+
 @dataclass
 class LoraDebugPayload:
     src_id: int
@@ -265,6 +385,7 @@ class LoraDebugPayload:
     snr_db: int
     tx_pwr_dbm: int
     tx_dropped: int
+    packet: Optional[LoraPacket] = None  # contenu (LORA_RAW), rattaché par le manager
 
 
 @dataclass
@@ -280,6 +401,34 @@ class BaseInfoPayload:
     active_machines: int
     tx_dropped: int
     freq_mhz: float
+
+
+@dataclass
+class HelloPayload:
+    nonce: int
+    ver_major: int
+    ver_minor: int
+
+
+@dataclass
+class HelloAckPayload:
+    nonce: int
+    ver_major: int
+    ver_minor: int
+    ver_patch: int
+    role: Any  # HelloRole (ou int inconnu)
+
+    @property
+    def version_text(self) -> str:
+        return f"{self.ver_major}.{self.ver_minor}.{self.ver_patch}"
+
+    @property
+    def role_text(self) -> str:
+        return self.role.name if isinstance(self.role, HelloRole) else f"RÔLE {self.role}"
+
+    @property
+    def is_base(self) -> bool:
+        return self.role == HelloRole.BASE
 
 
 @dataclass
@@ -399,6 +548,12 @@ def encode_rpdo4(node_id: int, rtc_epoch: int) -> Tuple[int, bytes]:
     return cob_id(CobIdBase.RPDO4, node_id), struct.pack("<I", rtc_epoch & 0xFFFFFFFF)
 
 
+def encode_hello(node_id: int, nonce: int) -> Tuple[int, bytes]:
+    """Poignée de main : le STM32 répond HELLO_ACK avec le même nonce."""
+    major, minor, _ = CAN_PROTOCOL_VERSION
+    return cob_id(CobIdBase.HELLO, node_id), struct.pack("<BBBx", nonce & 0xFF, major, minor)
+
+
 def _fmt_utc(epoch: int) -> str:
     return datetime.datetime.fromtimestamp(epoch, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
@@ -475,6 +630,12 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
         summary = f"LoRa {d_txt} [{kname}] #{src}->#{dst} | {fmt_sf(sf)} TTL={ttl} | {rssi}dBm {snr:+d}dB | TX={pwr}dBm | drop={drop}"
         return DecodedFrame(now, direction, arb_id, "TPDO2", node_id, data, p, summary)
 
+    if base == CobIdBase.LORA_RAW and 3 <= n <= 8:
+        tag, seg = data[0], data[1]
+        p = LoraRawSegment(tag, seg & 0x0F, (seg >> 4) & 0x0F, bytes(data[2:]))
+        return DecodedFrame(now, direction, arb_id, "LORA_RAW", node_id, data, p,
+                            f"Contenu LoRa #{tag} segment {p.index + 1}/{p.count}")
+
     if base == CobIdBase.TPDO3 and n == 8:
         mid, bw_sf, pwr, rflags, machines, drop, freq_100k = struct.unpack("<BBbBBBH", data)
         sf = bw_sf & 0x0F
@@ -527,6 +688,17 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
         slot = "toutes" if cmd == TableCmd.CLEAR else f"#{lid}"
         summary = f"Table {cname} {st_txt} | {slot} = {fmt_machine_id(mid)}"
         return DecodedFrame(now, direction, arb_id, "TPDO4", node_id, data, p, summary)
+
+    if base == CobIdBase.HELLO and n == 4:
+        nonce, major, minor = struct.unpack("<BBBx", data)
+        return DecodedFrame(now, direction, arb_id, "HELLO", node_id, data, HelloPayload(nonce, major, minor),
+                            f"Connexion EchoNexus (protocole {major}.{minor}) nonce=0x{nonce:02X}")
+
+    if base == CobIdBase.HELLO_ACK and n == 8:
+        nonce, major, minor, patch, role = struct.unpack("<BBBBB3x", data)
+        p = HelloAckPayload(nonce, major, minor, patch, _enum(HelloRole, role))
+        return DecodedFrame(now, direction, arb_id, "HELLO_ACK", node_id, data, p,
+                            f"EchoLink {p.role_text} (protocole {p.version_text}) nonce=0x{nonce:02X}")
 
     if base == CobIdBase.HEARTBEAT and n >= 1:
         return DecodedFrame(now, direction, arb_id, "HB", node_id, data, None, f"Heartbeat Node#{node_id} = 0x{data[0]:02X}")

@@ -51,7 +51,7 @@ class MainWindow(QMainWindow):
         # ---- En-tête InnoMaker USB2CAN ----
         header = QFrame(objectName="Card")
         hl = QHBoxLayout(header)
-        hl.setContentsMargins(14, 10, 14, 10)
+        hl.setContentsMargins(16, 10, 16, 10)
         hl.setSpacing(8)
 
         # Voyant LED circulaire
@@ -60,6 +60,8 @@ class MainWindow(QMainWindow):
         self._set_led(False)
 
         title = QLabel("EchoLink", objectName="Title")
+        # pair CAN : rôle et version de protocole annoncés dans le HELLO_ACK
+        self.lbl_peer = QLabel("Non connecté", objectName="Muted")
 
         self.cmb_backend = QComboBox()
         self.cmb_backend.addItems(INNOMAKER_BACKENDS)
@@ -99,6 +101,8 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.led)
         hl.addSpacing(2)
         hl.addWidget(title)
+        hl.addSpacing(4)
+        hl.addWidget(self.lbl_peer)
         hl.addStretch()
         hl.addWidget(self.cmb_backend)
         hl.addWidget(self.cmb_dev)
@@ -108,7 +112,7 @@ class MainWindow(QMainWindow):
         hl.addWidget(self.btn_conn)
         root.addWidget(header)
 
-        # ---- 2 Onglets ----
+        # ---- Onglets ----
         self.tabs = QTabWidget()
         self.control_view = ControlView(self.mgr)
         self.debug_view = DebugView(self.mgr)
@@ -116,7 +120,7 @@ class MainWindow(QMainWindow):
         self.pairing_view = PairingView(self.mgr)
         self.tabs.addTab(self.control_view, "Contrôle")
         self.tabs.addTab(self.pairing_view, "Appairage")
-        self.tabs.addTab(self.debug_view, "Débogage Mesh && CAN")
+        self.tabs.addTab(self.debug_view, "Débogage")
         self.tabs.addTab(self.error_view, "Erreurs (0)")
         root.addWidget(self.tabs, stretch=1)
 
@@ -129,8 +133,10 @@ class MainWindow(QMainWindow):
         self.btn_conn.clicked.connect(self._toggle_conn)
         self.spin_node.valueChanged.connect(self._on_can_id_changed)
         self.mgr.bus.connection_changed.connect(self._on_conn_changed)
+        self.mgr.bus.link_pending.connect(self._on_link_pending)
         self.mgr.toast.connect(lambda m: self.statusBar().showMessage(m, 4500))
-        self.error_view.count_changed.connect(lambda n: self.tabs.setTabText(2, f"Erreurs ({n})"))
+        self.error_view.count_changed.connect(
+            lambda n: self.tabs.setTabText(self.tabs.indexOf(self.error_view), f"Erreurs ({n})"))
 
     def _scan(self) -> None:
         backend = self.cmb_backend.currentText()
@@ -149,27 +155,44 @@ class MainWindow(QMainWindow):
         self.control_view.sync_local_can_id()
 
     def _toggle_conn(self) -> None:
-        if self.mgr.bus.connected:
-            self.mgr.bus.disconnect_device()
+        bus = self.mgr.bus
+        if bus.connected or bus.handshaking:  # déconnecter, ou annuler l'attente de HELLO_ACK
+            bus.disconnect_device()
             return
         backend = self.cmb_backend.currentText()
         br = int(self.cmb_bitrate.currentData())
+        node = self.spin_node.value()
         dev = self.cmb_dev.currentData()
         if isinstance(dev, CanDevice):
-            self.mgr.bus.connect_device(backend, dev.channel, br, dev.kwargs)
+            bus.connect_device(backend, dev.channel, br, node, dev.kwargs)
         else:
-            self.mgr.bus.connect_device(backend, self.cmb_dev.currentText().strip(), br)
+            bus.connect_device(backend, self.cmb_dev.currentText().strip(), br, node)
+
+    def _set_conn_ui(self, text: str, style: str, inputs_enabled: bool) -> None:
+        self.btn_conn.setText(text)
+        self.btn_conn.setObjectName(style)
+        self.btn_conn.style().unpolish(self.btn_conn)
+        self.btn_conn.style().polish(self.btn_conn)
+        # n° de nœud figé aussi : HELLO et toutes les trames de la session utilisent le même
+        for w in [self.cmb_backend, self.cmb_dev, self.btn_scan, self.cmb_bitrate, self.spin_node]:
+            w.setEnabled(inputs_enabled)
+
+    def _on_link_pending(self, info: str) -> None:
+        self._set_led(False)
+        self._set_conn_ui("Annuler", "Danger", False)
+        self.lbl_peer.setText("Recherche d'EchoLink…")
+        self.statusBar().showMessage(info)
 
     def _on_conn_changed(self, ok: bool, info: str) -> None:
         if ok:
             self.pairing_view.reset()
         self._set_led(ok)
-        self.btn_conn.setText("Déconnecter" if ok else "Connecter")
-        self.btn_conn.setObjectName("Danger" if ok else "Success")
-        self.btn_conn.style().unpolish(self.btn_conn)
-        self.btn_conn.style().polish(self.btn_conn)
-        for w in [self.cmb_backend, self.cmb_dev, self.btn_scan, self.cmb_bitrate]:
-            w.setEnabled(not ok)
+        self._set_conn_ui("Déconnecter" if ok else "Connecter", "Danger" if ok else "Success", not ok)
+        peer = self.mgr.bus.peer
+        if ok and peer is not None:
+            self.lbl_peer.setText(f"{peer.role_text} · protocole {peer.version_text}")
+        else:
+            self.lbl_peer.setText("Connecté" if ok else "Non connecté")
         self.statusBar().showMessage(info, 4000)
 
     def closeEvent(self, event) -> None:

@@ -4,6 +4,7 @@
 
 #include "Comm/lora_app.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -153,8 +154,35 @@ static uint8_t local_id_of(uint32_t id) {
 
 static uint8_t clamp_u8(uint32_t v) { return v > 0xFFU ? 0xFFU : (uint8_t)v; }
 
+// LORA_RAW: packet content for EchoNexus, CRC stripped (checked by
+// decode_frame), queued before its TPDO2 (loraTask)
+static void send_lora_raw(const uint8_t *frame, size_t len) {
+  static uint8_t tag = 0U;
+  size_t body = len - PACKET_CRC_SIZE;
+  uint8_t count = (uint8_t)((body + CAN_LORA_RAW_SEG_DATA - 1U) /
+                            CAN_LORA_RAW_SEG_DATA);
+
+  tag++;
+  for (uint8_t i = 0U; i < count; i++) {
+    size_t off = (size_t)i * CAN_LORA_RAW_SEG_DATA;
+    size_t n = body - off;
+    if (n > CAN_LORA_RAW_SEG_DATA) {
+      n = CAN_LORA_RAW_SEG_DATA;
+    }
+    can_lora_raw_seg_t seg = {.tag = tag,
+                              .seg = CAN_PACK_LORA_RAW_SEG(i, count)};
+    memcpy(seg.data, &frame[off], n);
+    // TX queue full: EchoNexus drops the incomplete packet, TPDO2 still goes
+    (void)CanApp_SendPdo(CANOPEN_LORA_RAW_BASE, &seg,
+                         (uint8_t)(offsetof(can_lora_raw_seg_t, data) + n));
+  }
+}
+
 // TPDO2: one per LoRa frame from / to a paired machine (loraTask)
-static void send_lora_debug(const Packet *p, int tx, int8_t rssi, int8_t snr) {
+// frame / len: the radio frame p was decoded from
+static void send_lora_debug(const Packet *p, const uint8_t *frame, size_t len,
+                            int tx, int8_t rssi, int8_t snr) {
+  send_lora_raw(frame, len);
   can_tpdo2_lora_debug_t f = {
       .src_id = local_id_of(p->header.source),
       .dst_id = local_id_of(p->header.dest),
@@ -322,7 +350,7 @@ static void on_rx_done(const uint8_t *payload, uint8_t size, int8_t rssi,
     }
     link_rssi[local - 1U] = rssi;
     link_snr[local - 1U] = snr;
-    send_lora_debug(&p, 0, rssi, snr);
+    send_lora_debug(&p, payload, size, 0, rssi, snr);
   }
   platform_fw_rx_isr(payload, size);
   printf("[RX] up=%lu rssi=%d snr=%d", (unsigned long)fw_millis(), (int)rssi,
@@ -377,7 +405,7 @@ int fw_radio_send(const uint8_t *buf, size_t len) {
   log_frame(buf, len);
   Packet p;
   if (is_base && decode_frame(buf, len, &p)) {
-    send_lora_debug(&p, 1, 0, 0);
+    send_lora_debug(&p, buf, len, 1, 0, 0);
   }
   return 1;
 }

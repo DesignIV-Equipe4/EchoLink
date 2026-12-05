@@ -5,7 +5,7 @@
 
 // Protocol version & table limits
 #define CAN_PROTOCOL_VERSION_MAJOR  1U
-#define CAN_PROTOCOL_VERSION_MINOR  7U
+#define CAN_PROTOCOL_VERSION_MINOR  8U
 #define CAN_PROTOCOL_VERSION_PATCH  0U
 
 #define CAN_TABLE_SIZE              16U     // Slots 1..16 (0 = Base / empty)
@@ -21,6 +21,9 @@
 #define CANOPEN_RPDO3_BASE          0x400U  // PC    -> Base : Machine table command
 #define CANOPEN_TPDO4_BASE          0x480U  // Base  -> PC   : Machine table entry / reply
 #define CANOPEN_RPDO4_BASE          0x500U  // PC    -> Base : Set base RTC (replies with TIME)
+#define CANOPEN_HELLO_ACK_BASE      0x580U  // STM32 -> PC   : Connection handshake reply (TSDO slot)
+#define CANOPEN_HELLO_BASE          0x600U  // PC    -> STM32: Connection handshake request (RSDO slot)
+#define CANOPEN_LORA_RAW_BASE       0x680U  // Base  -> PC   : LoRa packet content, segmented (before its TPDO2)
 
 // Output bitmasks (TPDO1 / RPDO1)
 #define CAN_OUT_STARTER             (1U << 0U)
@@ -46,7 +49,8 @@
                (((result) & CAN_TPDO1_CMD_RESULT_MASK) << CAN_TPDO1_CMD_RESULT_SHIFT) | \
                ((lost) ? CAN_TPDO1_LOST_BIT : 0U)))
 #define CAN_PACK_SF_TTL(sf, ttl)    ((uint8_t)((((sf) & 0x0FU) << 4U) | ((ttl) & 0x0FU)))
-#define CAN_PACK_SF_BW(sf, bw)      ((uint8_t)((((bw) & 0x0FU) << 4U) | ((sf) & 0x0FU)))
+#define CAN_PACK_LORA_RAW_SEG(idx, count) ((uint8_t)(((idx) & 0x0FU) | (((count) & 0x0FU) << 4U)))
+#define CAN_PACK_SF_BW(sf, bw)     ((uint8_t)((((bw) & 0x0FU) << 4U) | ((sf) & 0x0FU)))
 #define CAN_PACK_RADIO_FLAGS(state, boost, is_base, err) \
     ((uint8_t)(((state) & 0x03U) | (((boost) ? 1U : 0U) << 2U) | (((is_base) ? 1U : 0U) << 3U) | (((err) & 0x0FU) << 4U)))
 
@@ -58,7 +62,12 @@ typedef enum {
 } echolink_can_cmd_t;
 
 typedef enum {
-    CAN_TBL_SET     = 0U,   // Assign slot local_id = machine_id, cleared from other slots (0 = delete)
+    CAN_HELLO_ROLE_MACHINE = 0U,
+    CAN_HELLO_ROLE_BASE    = 1U
+} echolink_can_hello_role_t;
+
+typedef enum {
+    CAN_TBL_SET    = 0U,   // Assign slot local_id = machine_id, cleared from other slots (0 = delete)
     CAN_TBL_DELETE  = 1U,   // Empty slot local_id
     CAN_TBL_CLEAR   = 2U,   // Empty all slots
     CAN_TBL_READ    = 3U    // Reply: 16x TPDO4 (local_id 1..16)
@@ -115,6 +124,16 @@ typedef struct __attribute__((packed)) {
     uint8_t tx_dropped;       // Node.tx_dropped
 } can_tpdo2_lora_debug_t;
 
+// LORA_RAW (3..8B) : STM32 Base -> PC (content of the packet its TPDO2 describes)
+// The LoRa packet as on air, CRC stripped (lora-comm packet_encode layout: 14 B START / STOP,
+// 34 B REPORT), cut in segments queued just before the TPDO2. TXFP keeps them in queue order.
+#define CAN_LORA_RAW_SEG_DATA       6U
+typedef struct __attribute__((packed)) {
+    uint8_t tag;              // Same for every segment of one packet, +1 per packet
+    uint8_t seg;              // Bits 0..3: segment index | Bits 4..7: segment count (CAN_PACK_LORA_RAW_SEG)
+    uint8_t data[CAN_LORA_RAW_SEG_DATA]; // Fewer bytes in the last segment (DLC)
+} can_lora_raw_seg_t;
+
 // TPDO3 (8B) : STM32 Base -> PC (Base station telemetry)
 typedef struct __attribute__((packed)) {
     uint8_t  local_mesh_id;   // Node.my_id (0 = BASE_ID)
@@ -146,6 +165,24 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint32_t rtc_epoch;       // Unix seconds UTC (2000..2099)
 } can_rpdo4_rtc_set_t;
+
+// HELLO (4B) : PC -> STM32 (sent on port open; no HELLO_ACK = EchoNexus closes the port)
+typedef struct __attribute__((packed)) {
+    uint8_t  nonce;           // Echoed in HELLO_ACK
+    uint8_t  ver_major;       // EchoNexus CAN_PROTOCOL_VERSION
+    uint8_t  ver_minor;
+    uint8_t  reserved;
+} can_hello_t;
+
+// HELLO_ACK (8B) : STM32 -> PC (base and machine, answers every HELLO)
+typedef struct __attribute__((packed)) {
+    uint8_t  nonce;           // From HELLO
+    uint8_t  ver_major;       // Firmware CAN_PROTOCOL_VERSION
+    uint8_t  ver_minor;
+    uint8_t  ver_patch;
+    uint8_t  role;            // echolink_can_hello_role_t
+    uint8_t  reserved[3];
+} can_hello_ack_t;
 
 // TIME (8B) : STM32 Base -> PC (Sent at 1 Hz with base telemetry)
 typedef struct __attribute__((packed)) {
@@ -179,11 +216,14 @@ _Static_assert(sizeof(can_rpdo1_cmd_t)         == 4U, "RPDO1 size mismatch");
 _Static_assert(sizeof(can_tpdo1_state_t)       == 8U, "TPDO1 size mismatch");
 _Static_assert(sizeof(can_start_info_t)        == 8U, "START size mismatch");
 _Static_assert(sizeof(can_tpdo2_lora_debug_t)  == 8U, "TPDO2 size mismatch");
+_Static_assert(sizeof(can_lora_raw_seg_t)      == 8U, "LORA_RAW size mismatch");
 _Static_assert(sizeof(can_tpdo3_base_info_t)   == 8U, "TPDO3 size mismatch");
 _Static_assert(sizeof(can_rpdo3_table_cmd_t)   == 6U, "RPDO3 size mismatch");
 _Static_assert(sizeof(can_tpdo4_table_entry_t) == 8U, "TPDO4 size mismatch");
 _Static_assert(sizeof(can_rpdo4_rtc_set_t)     == 4U, "RPDO4 size mismatch");
 _Static_assert(sizeof(can_time_t)              == 8U, "TIME size mismatch");
+_Static_assert(sizeof(can_hello_t)             == 4U, "HELLO size mismatch");
+_Static_assert(sizeof(can_hello_ack_t)         == 8U, "HELLO_ACK size mismatch");
 _Static_assert(sizeof(can_emcy_log_t)          == 8U, "EMCY size mismatch");
 
 #endif /* INC_PROTOCOLS_ECHOLINK_CAN_PROTOCOL_H_ */

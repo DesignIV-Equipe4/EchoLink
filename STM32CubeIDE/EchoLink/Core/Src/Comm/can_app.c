@@ -47,6 +47,7 @@ static can_app_telemetry_cb_t telemetry_cb = NULL;
 
 // false: no transceiver / bus, CAN stays off and sends fail
 static bool can_ready = false;
+static bool can_is_base = false; // role given in HELLO_ACK
 
 static can_rx_route_t rx_routes[CAN_APP_MAX_RX_HANDLERS];
 static uint8_t        rx_route_count = 0U;
@@ -153,6 +154,24 @@ static void CanApp_HandleRpdo1(const can_app_frame_t *frame) {
     }
 }
 
+// EchoNexus opens its port with HELLO and closes it again without HELLO_ACK
+static void CanApp_HandleHello(const can_app_frame_t *frame) {
+    if(frame->dlc != sizeof(can_hello_t)) {
+        return;
+    }
+    can_hello_t req;
+    memcpy(&req, frame->data, sizeof(req));
+
+    can_hello_ack_t ack = {
+        .nonce     = req.nonce,
+        .ver_major = CAN_PROTOCOL_VERSION_MAJOR,
+        .ver_minor = CAN_PROTOCOL_VERSION_MINOR,
+        .ver_patch = CAN_PROTOCOL_VERSION_PATCH,
+        .role      = can_is_base ? CAN_HELLO_ROLE_BASE : CAN_HELLO_ROLE_MACHINE,
+    };
+    (void)CanApp_SendPdo(CANOPEN_HELLO_ACK_BASE, &ack, (uint8_t)sizeof(ack));
+}
+
 static void CanApp_DrainTxQueue(void) {
     can_tx_frame_t tx_frame;
 
@@ -219,7 +238,8 @@ uint8_t CanApp_Init(bool is_base) {
         return (uint8_t)err;
     }
 
-    can_ready = true;
+    can_ready   = true;
+    can_is_base = is_base;
     if(is_base) {
         ErrLog_RegisterSink(CanApp_ErrorLogSink);
     }
@@ -239,6 +259,10 @@ bool CanApp_Start(void) {
     can_rx_queue = osMessageQueueNew(CAN_RX_QUEUE_DEPTH, sizeof(can_rx_frame_t), NULL);
     can_tx_queue = osMessageQueueNew(CAN_TX_QUEUE_DEPTH, sizeof(can_tx_frame_t), NULL);
     if((can_rx_queue == NULL) || (can_tx_queue == NULL)) {
+        return false;
+    }
+    // base and machine both answer, so EchoNexus can connect to either
+    if(!CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_HELLO_BASE), 0x7FFU, CanApp_HandleHello)) {
         return false;
     }
     can_task_handle = osThreadNew(CanApp_Task, NULL, &can_task_attr);

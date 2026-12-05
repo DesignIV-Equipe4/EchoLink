@@ -18,13 +18,15 @@ def apply_dark_fusion(app: QApplication) -> None:
     app.setPalette(pal)
 
 
+# texte secondaire (libellés, infobulles)
+MUTED = "#9CA3AF"
+
 # Palettes sémantiques pour les badges (bg, fg)
 PILL_PALETTE: dict[str, tuple[str, str]] = {
     "neutral": ("#374151", "#E5E7EB"),
     "muted": ("#1F2937", "#9CA3AF"),
     "info": ("#1D4ED8", "#FFFFFF"),
     "success": ("#065F46", "#D1FAE5"),
-    "success_bright": ("#065F46", "#ECFDF5"),
     "warn": ("#92400E", "#FEF3C7"),
     "danger": ("#991B1B", "#FEE2E2"),
 }
@@ -208,20 +210,9 @@ QPushButton#IoTile:checked {
     color: #ECFDF5;
 }
 QPushButton:disabled {
-    opacity: 0.45;
     color: #6B7280;
     background-color: #141720;
     border: 1px solid #1E2230;
-}
-QProgressBar {
-    background-color: #0F1117;
-    border: 1px solid #242938;
-    border-radius: 4px;
-    max-height: 8px;
-}
-QProgressBar::chunk {
-    background-color: #3B82F6;
-    border-radius: 3px;
 }
 QTabWidget::pane {
     border: none;
@@ -269,13 +260,11 @@ QHeaderView::section {
     font-weight: 600;
 }
 QSplitter::handle {
-    background-color: #242938;
-    height: 3px;
-    margin: 2px 0px;
-    border-radius: 1px;
+    background-color: transparent;
 }
 QSplitter::handle:hover {
-    background-color: #3B82F6;
+    background-color: #1E2433;
+    border-radius: 3px;
 }
 QScrollBar:vertical {
     background: #0F1117;

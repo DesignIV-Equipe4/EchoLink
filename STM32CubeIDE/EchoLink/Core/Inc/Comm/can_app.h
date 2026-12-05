@@ -7,7 +7,7 @@
 #include "Protocols/echolink_can_protocol.h"
 #include "Protocols/echolink_error_code_protocol.h"
 
-// max RX handlers: RPDO1, machine table, RTC set, J1939 EEC1 (machine), spare
+// max RX handlers: HELLO, RPDO1, machine table, RTC set, J1939 EEC1 (machine), spare
 #define CAN_APP_MAX_RX_HANDLERS 8U
 
 // received frame, as given to RX handlers

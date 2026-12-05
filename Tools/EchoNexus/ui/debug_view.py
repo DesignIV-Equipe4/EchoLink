@@ -1,234 +1,199 @@
 from __future__ import annotations
 
-import csv
-import datetime
+import html
+from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QComboBox,
-    QFileDialog,
-    QFrame,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QSplitter, QVBoxLayout, QWidget
 
 from core.manager import EchoLinkManager, MeshNodeInfo
 from protocols.canopen import (
+    BATTERY_SOC_UNKNOWN,
+    CMD_RESULT_LABELS,
+    LORA_BASE_ID,
+    LORA_DEFAULT_TTL,
+    LORA_KIND_HELP,
+    LORA_SNR_LIMIT_DB,
+    RPM_UNKNOWN,
     BaseInfoPayload,
     CmdPayload,
     DecodedFrame,
     EmcyLogPayload,
+    HelloAckPayload,
     LoraDebugPayload,
     LoraPayloadKind,
+    MachineState,
     MachineStatePayload,
     StartFail,
     StartInfoPayload,
+    StartPhase,
     TableCmd,
     TableCmdPayload,
     TableEntryPayload,
-    RPM_UNKNOWN,
+    describe_err_detail,
     fmt_cmd_status,
-    fmt_start_fail,
-    fmt_start_phase,
     fmt_outputs,
     fmt_sf,
+    fmt_snr_margin,
+    fmt_start_fail,
+    fmt_start_phase,
+    lora_snr_margin,
 )
+from protocols.error_codes import decode_err_code
 from ui.base_info_card import fmt_time
-from ui.icons import icon_clear, icon_export, icon_pause, icon_play
-from ui.theme import ROW_TINTS, pill_preset
+from ui.theme import MUTED, ROW_TINTS
+from ui.widgets import Card, Column, LogEntry, LogPanel, make_table, table_item
 
+# commandes LoRa émises retenues pour retrouver celle qu'un REPORT acquitte
+MAX_SENT_CMDS = 64
 
-MESH_COLS = ["ID local", "ID machine", "État", "CMD", "Démarrage", "Cause échec", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
-MAX_ROWS = 800
-
-
-@dataclass(frozen=True)
-class LogColumn:
-    title: str
-    width: int = 0          # 0 = colonne extensible
-    centered: bool = True
-
-
-@dataclass
-class LogEntry:
-    timestamp: float
-    values: List[str]       # textes des cellules, figés à la réception
-    tint: QColor
-    tags: Tuple[str, ...]   # valeurs reconnues par le filtre déroulant
-
+# ---- Nœuds du mesh ----
+MESH_COLS = [
+    Column("Machine", 150),
+    Column("État", 120),
+    Column("CMD", 90),
+    Column("Démarrage", 160),
+    Column("Cause échec", 0),
+    Column("RPM", 60),
+    Column("Sorties", 110),
+    Column("Signal", 170),
+    Column("TTL", 44),
+    Column("Vu", 70),
+]
 
 # ---- Paquets LoRa (TPDO2) ----
 LORA_COLS = [
-    LogColumn("Heure PC", 96),
-    LogColumn("RTC base", 72),
-    LogColumn("Radio", 56),
-    LogColumn("Type", 104),
-    LogColumn("Source → Destination", 0),
-    LogColumn("SF", 52),
-    LogColumn("TTL", 46),
-    LogColumn("RSSI / SNR", 128),
-    LogColumn("TX Pwr", 70),
-    LogColumn("Drops", 58),
+    Column("Heure PC", 96),
+    Column("RTC base", 72),
+    Column("Dir", 44),
+    Column("Type", 96),
+    Column("Source → Destination", 0),
+    Column("SF", 52),
+    Column("TTL", 44),
+    Column("RSSI / SNR", 128),
 ]
-LORA_FILTERS = ["TOUS", "TX", "RX"] + [k.name for k in LoraPayloadKind]
+LORA_FILTERS = [["Tous les paquets", "TX", "RX"] + [k.name for k in LoraPayloadKind]]
 
-# ---- Trafic CANopen (tout sauf TPDO2) ----
+# ---- Trafic CAN (tout sauf TPDO2 / LORA_RAW) ----
 CAN_COLS = [
-    LogColumn("Heure PC", 96),
-    LogColumn("RTC base", 72),
-    LogColumn("Dir", 44),
-    LogColumn("ID CAN", 92),
-    LogColumn("Type", 64),
-    LogColumn("Nœud (local · machine)", 170),
-    LogColumn("Hex", 200, centered=False),
-    LogColumn("Décodage", 0, centered=False),
+    Column("Heure PC", 96),
+    Column("RTC base", 72),
+    Column("Dir", 44),
+    Column("ID CAN", 92),
+    Column("Type", 80),
+    Column("Nœud", 170),
+    Column("Hex", 200, centered=False),
+    Column("Décodage", 0, centered=False),
 ]
-CAN_FILTERS = ["TOUS", "EMCY", "RPDO1", "TPDO1", "START", "TPDO3", "TIME", "RPDO3", "TPDO4", "RPDO4", "HB", "EEC1", "J1939", "RAW"]
+CAN_FILTERS = [["Toutes les trames", "EMCY", "RPDO1", "TPDO1", "START", "TPDO3", "TIME", "RPDO3", "TPDO4", "RPDO4",
+                "HELLO", "HELLO_ACK", "HB", "EEC1", "J1939", "RAW"]]
 
 
-class LogPanel(QFrame):
-    """Carte de journal : titre + compteur, filtre, recherche, pause, vider, export CSV."""
+@dataclass
+class LoraDetail:
+    """Infobulle d'un paquet LoRa, figée à la réception."""
+    payload: LoraDebugPayload
+    src: str                # libellés de la table machines à la réception
+    dst: str
+    acked: str = ""         # commande acquittée par ce REPORT ("START émis à 12:03:04.120")
 
-    def __init__(self, title: str, columns: Sequence[LogColumn], filters: Sequence[str],
-                 search_hint: str, csv_name: str, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent, objectName="Card")
-        self._title = title
-        self._cols = list(columns)
-        self._csv_name = csv_name
-        self._entries: List[LogEntry] = []
-        self._paused = False
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
+def _rows(rows: Sequence[Tuple[str, str]]) -> str:
+    cells = "".join(
+        f"<tr><td style='color:{MUTED}; padding-right:10px'>{html.escape(k)}</td><td>{v}</td></tr>"
+        for k, v in rows
+    )
+    return f"<table cellspacing='0' cellpadding='1'>{cells}</table>"
 
-        bar = QHBoxLayout()
-        bar.setSpacing(6)
-        bar.addWidget(QLabel(title, objectName="Title"))
-        self.lbl_count = QLabel("0")
-        self.lbl_count.setStyleSheet(pill_preset("muted"))
-        bar.addSpacing(4)
-        bar.addWidget(self.lbl_count)
-        bar.addStretch()
 
-        self.cmb_filter = QComboBox()
-        self.cmb_filter.addItems(list(filters))
-        self.cmb_filter.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        self.txt_search = QLineEdit()
-        self.txt_search.setPlaceholderText(search_hint)
-        self.txt_search.setClearButtonEnabled(True)
-        self.txt_search.setFixedWidth(220)
-        self.btn_pause = QPushButton(" Pause")
-        self.btn_pause.setCheckable(True)
-        self.btn_pause.setIcon(icon_pause())
-        self.btn_clear = QPushButton(" Vider")
-        self.btn_clear.setIcon(icon_clear())
-        self.btn_csv = QPushButton(" CSV")
-        self.btn_csv.setIcon(icon_export())
-        for b in (self.btn_pause, self.btn_clear, self.btn_csv):
-            b.setIconSize(QSize(13, 13))
-        for w in (self.cmb_filter, self.txt_search, self.btn_pause, self.btn_clear, self.btn_csv):
-            bar.addWidget(w)
-        lay.addLayout(bar)
+def _section(title: str, rows: Sequence[Tuple[str, str]]) -> str:
+    return f"<br><b>{html.escape(title)}</b>{_rows(rows)}"
 
-        self.tbl = QTableWidget(0, len(self._cols))
-        self.tbl.setHorizontalHeaderLabels([c.title for c in self._cols])
-        self.tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tbl.verticalHeader().setVisible(False)
-        self.tbl.verticalHeader().setDefaultSectionSize(24)
-        hdr = self.tbl.horizontalHeader()
-        hdr.setHighlightSections(False)
-        # largeurs fixes : ResizeToContents recalculerait tout le tableau à chaque trame
-        for c, col in enumerate(self._cols):
-            if col.width:
-                hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Interactive)
-                self.tbl.setColumnWidth(c, col.width)
-            else:
-                hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch)
-        lay.addWidget(self.tbl)
 
-        self.btn_pause.toggled.connect(self._toggle_pause)
-        self.btn_clear.clicked.connect(self.clear)
-        self.btn_csv.clicked.connect(self._export_csv)
-        self.cmb_filter.currentTextChanged.connect(self._rebuild)
-        self.txt_search.textChanged.connect(self._rebuild)
+def _lora_id(machine_id: int) -> str:
+    return "BASE" if machine_id == LORA_BASE_ID else f"0x{machine_id:08X}"
 
-    # ---- API ----
-    def add(self, entry: LogEntry) -> None:
-        self._entries.append(entry)
-        if len(self._entries) > MAX_ROWS:
-            self._entries.pop(0)
-        self.lbl_count.setText(str(len(self._entries)))
-        if not self._paused and self._matches(entry):
-            self._append_row(entry)
-            self.tbl.scrollToBottom()
 
-    def clear(self) -> None:
-        self._entries.clear()
-        self.tbl.setRowCount(0)
-        self.lbl_count.setText("0")
+def _fmt_error(code: int, detail: int) -> str:
+    if code == 0:
+        return "aucune"
+    d = decode_err_code(code)
+    extra = describe_err_detail(code, detail)
+    txt = f"[{d.severity_name}/{d.module_name}] {d.description}" + (f" : {extra}" if extra else "")
+    return f"{html.escape(txt)} <span style='color:{MUTED}'>(0x{code:04X}, détail {detail})</span>"
 
-    # ---- interne ----
-    def _matches(self, e: LogEntry) -> bool:
-        sel = self.cmb_filter.currentText()
-        if sel != "TOUS" and sel not in e.tags:
-            return False
-        q = self.txt_search.text().strip().lower()
-        return not q or q in " ".join(e.values).lower()
 
-    def _append_row(self, e: LogEntry) -> None:
-        if self.tbl.rowCount() >= MAX_ROWS:
-            self.tbl.removeRow(0)
-        r = self.tbl.rowCount()
-        self.tbl.insertRow(r)
-        for c, txt in enumerate(e.values):
-            item = QTableWidgetItem(txt)
-            item.setBackground(e.tint)
-            if self._cols[c].centered:
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            else:
-                item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            self.tbl.setItem(r, c, item)
+def lora_tooltip(entry: LogEntry) -> str:
+    """Paquet LoRa décodé : trajet, contenu (état, démarrage, erreur, batterie) et signal."""
+    d: LoraDetail = entry.detail
+    p, pkt = d.payload, d.payload.packet
+    kind = p.kind.name if isinstance(p.kind, LoraPayloadKind) else f"K{p.kind}"
+    e = html.escape
+    out = (f"<b>LoRa {'TX' if p.is_tx else 'RX'} · {e(kind)}</b> "
+           f"<span style='color:{MUTED}'>— {'émis' if p.is_tx else 'reçu'} par la base</span>")
 
-    def _rebuild(self) -> None:
-        self.tbl.setUpdatesEnabled(False)
-        self.tbl.setRowCount(0)
-        for e in self._entries:
-            if self._matches(e):
-                self._append_row(e)
-        self.tbl.setUpdatesEnabled(True)
-        self.tbl.scrollToBottom()
+    # ---- trajet ----
+    route = [("Trajet", f"{e(d.src)}  →  {e(d.dst)}")]
+    if pkt is not None:
+        route.append(("IDs LoRa", f"{_lora_id(pkt.source)}  →  {_lora_id(pkt.dest)}"))
+        route.append(("N° paquet", f"0x{pkt.packet_id:08X}"))
+    if p.is_tx:
+        route.append(("TTL", f"{p.ttl} au départ"))
+    else:
+        relays = LORA_DEFAULT_TTL - p.ttl
+        route.append(("TTL", f"{p.ttl}/{LORA_DEFAULT_TTL} · " +
+                      ("reçu en direct" if relays <= 0 else f"relayé {relays} fois")))
+    out += _rows(route)
 
-    def _toggle_pause(self, paused: bool) -> None:
-        self._paused = paused
-        self.btn_pause.setText(" Reprendre" if paused else " Pause")
-        self.btn_pause.setIcon(icon_play("#FFFFFF") if paused else icon_pause())
-        if not paused:
-            self._rebuild()  # rattrape les trames reçues pendant la pause
+    # ---- contenu ----
+    r = pkt.report if pkt is not None else None
+    if pkt is None:
+        out += (f"<br><span style='color:{MUTED}'>Contenu non reçu (segment LORA_RAW perdu "
+                "sur le CAN, ou firmware sans LORA_RAW).</span>")
+    elif r is None:
+        out += _section("Commande", [("Effet", e(LORA_KIND_HELP.get(pkt.kind, kind)))])
+    else:
+        state = r.state.name if isinstance(r.state, MachineState) else f"ST({r.state})"
+        machine = [("État", state)]
+        if r.attempt or r.phase != StartPhase.NONE:
+            machine.append(("Démarrage", f"essai {r.attempt or '--'} · {e(fmt_start_phase(r.phase))}"))
+        if r.fail != StartFail.NONE:
+            machine.append(("Dernier échec", e(fmt_start_fail(r.fail))))
+        machine.append(("Régime", "-- (pas de lecture J1939)" if r.rpm == RPM_UNKNOWN else f"{r.rpm} RPM"))
+        machine.append(("Erreur", _fmt_error(r.error_code, r.error_detail)))
+        if r.ack_id:
+            cmd = d.acked or f"commande 0x{r.ack_id:08X}"
+            res = CMD_RESULT_LABELS.get(r.result, f"résultat {r.result}")
+            machine.append(("Acquitte", f"{e(cmd)} → {e(res)}"))
+        else:
+            machine.append(("Acquitte", f"<span style='color:{MUTED}'>rien (rapport spontané)</span>"))
+        out += _section("Machine", machine)
 
-    def _export_csv(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, f"Exporter {self._title}", self._csv_name, "CSV (*.csv)")
-        if not path:
-            return
-        with open(path, "w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow([c.title for c in self._cols])
-            for e in self._entries:
-                ts = datetime.datetime.fromtimestamp(e.timestamp).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-                w.writerow([ts, *e.values[1:]])
+        if r.soc == BATTERY_SOC_UNKNOWN:
+            battery = [("Charge", "inconnue (pas de lecture BMS récente)")]
+        else:
+            battery = [("Charge", f"{r.soc} %"), ("Tension", f"{r.voltage_dv / 10:.1f} V"),
+                       ("Courant", f"{r.current_da / 10:+.1f} A")]
+        out += _section("Batterie", battery)
+
+    # ---- signal ----
+    if p.is_tx:
+        signal = [("Puissance", f"{p.tx_pwr_dbm} dBm"), ("SF", fmt_sf(p.sf))]
+    else:
+        signal = [("RSSI", f"{p.rssi_dbm} dBm"), ("SNR", f"{p.snr_db:+d} dB")]
+        margin = lora_snr_margin(p.sf, p.snr_db)
+        if margin is not None:
+            signal.append(("Marge SNR", f"{fmt_snr_margin(margin)} sur la limite {fmt_sf(p.sf)} "
+                                        f"de {LORA_SNR_LIMIT_DB[p.sf]:+.1f} dB"))
+        signal.append(("SF", fmt_sf(p.sf)))
+    signal.append(("TX abandonnés", f"{p.tx_dropped} depuis le démarrage de la base (file pleine)"))
+    out += _section("Signal", signal)
+
+    if pkt is not None:
+        out += f"<br><span style='color:{MUTED}'>Trame LoRa ({len(pkt.raw)} o, sans CRC) : {pkt.raw.hex(' ').upper()}</span>"
+    return out
 
 
 class DebugView(QWidget):
@@ -236,6 +201,8 @@ class DebugView(QWidget):
         super().__init__(parent)
         self.mgr = mgr
         self._node_rows: Dict[int, int] = {}
+        # commandes LoRa émises (n° paquet -> libellé), pour l'acquittement des REPORT
+        self._sent_cmds: "OrderedDict[int, str]" = OrderedDict()
         self._build_ui()
 
         self.mgr.node_updated.connect(self._on_node)
@@ -245,83 +212,62 @@ class DebugView(QWidget):
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 6, 0, 0)
-        root.setSpacing(10)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(10)
 
-        # ---- Nœuds du Mesh LoRa ----
-        mesh_card = QFrame(objectName="Card")
-        ml = QVBoxLayout(mesh_card)
-        ml.setContentsMargins(12, 10, 12, 10)
-        ml.setSpacing(8)
-        ml.addWidget(QLabel("Nœuds du Mesh LoRa", objectName="Title"))
-        self.tbl_mesh = QTableWidget(0, len(MESH_COLS))
-        self.tbl_mesh.setHorizontalHeaderLabels(MESH_COLS)
-        self.tbl_mesh.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tbl_mesh.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.tbl_mesh.verticalHeader().setVisible(False)
-        self.tbl_mesh.verticalHeader().setDefaultSectionSize(24)
-        self.tbl_mesh.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        ml.addWidget(self.tbl_mesh)
+        mesh_card = Card("Nœuds du mesh LoRa")
+        self.tbl_mesh = make_table(MESH_COLS)
+        mesh_card.body.addWidget(self.tbl_mesh)
         splitter.addWidget(mesh_card)
 
-        # ---- Paquets LoRa ----
         self.lora_log = LogPanel(
             "Paquets LoRa", LORA_COLS, LORA_FILTERS,
-            "Filtrer (ex: #2, SF9, REPORT)...", "echolink_lora.csv")
+            "Rechercher (#2, SF9, REPORT)…", "echolink_lora.csv", tooltip_fn=lora_tooltip)
         splitter.addWidget(self.lora_log)
 
-        # ---- Trafic CANopen ----
         self.can_log = LogPanel(
-            "Trafic CAN (CANopen & J1939)", CAN_COLS, CAN_FILTERS,
-            "Filtrer (ex: 0x181, #1, 0x1234ABCD)...", "echolink_canopen.csv")
+            "Trafic CAN", CAN_COLS, CAN_FILTERS,
+            "Rechercher (0x181, #1, 0x1234ABCD)…", "echolink_can.csv",
+            tooltip_fn=lambda e: html.escape(e.values[-1]))  # décodage complet, souvent tronqué
         splitter.addWidget(self.can_log)
 
         splitter.setSizes([160, 260, 260])
         root.addWidget(splitter, stretch=1)
 
-    # ---- Table Mesh ----
+    # ---- Nœuds ----
     def _on_node(self, n: MeshNodeInfo) -> None:
         if n.mesh_id not in self._node_rows:
             r = self.tbl_mesh.rowCount()
             self.tbl_mesh.insertRow(r)
             self._node_rows[n.mesh_id] = r
         r = self._node_rows[n.mesh_id]
-        out_txt = fmt_outputs(n.outputs, active_only=True)
-        ts = datetime.datetime.fromtimestamp(n.last_seen).strftime("%H:%M:%S") if n.last_seen else "--"
-        mid = self.mgr.machine_id_of(n.mesh_id)
         vals = [
-            f"#{n.mesh_id}",
-            f"0x{mid:08X}" if mid else "non appairé",
+            self.mgr.node_label(n.mesh_id),
             f"PERDU ({n.state.name})" if n.lost else n.state.name,
             fmt_cmd_status(n.cmd_status, n.cmd_result),
             "--" if n.start_attempt == 0 else
             f"{n.start_attempt}/{n.start_max_attempts} · {fmt_start_phase(n.start_phase)}",
             "--" if n.start_fail == StartFail.NONE else fmt_start_fail(n.start_fail),
             "--" if n.rpm == RPM_UNKNOWN else str(n.rpm),
-            out_txt,
-            fmt_sf(n.sf),
-            f"{n.rssi_dbm} dBm / {n.snr_db:+d} dB",
-            str(n.last_ttl),
-            f"{n.tx_pwr_dbm} dBm",
-            str(n.tx_dropped),
-            ts,
+            fmt_outputs(n.outputs, active_only=True),
+            # rien de reçu de cette machine (ligne créée par une EMCY) : pas de 0 dBm fictif
+            "--" if (n.rssi_dbm, n.snr_db) == (0, 0) else f"{n.rssi_dbm} dBm · {n.snr_db:+d} dB · {fmt_sf(n.sf)}",
+            str(n.last_ttl) if n.last_ttl else "--",
+            fmt_time(n.last_seen),
         ]
         for c, txt in enumerate(vals):
-            item = QTableWidgetItem(txt)
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            item = table_item(txt, MESH_COLS[c].centered)
+            item.setToolTip(txt)  # texte entier des colonnes étroites
             if n.lost:
                 item.setForeground(Qt.GlobalColor.gray)
             self.tbl_mesh.setItem(r, c, item)
 
     def _refresh_machine_ids(self) -> None:
-        # table relue / modifiée : colonne ID machine à jour
+        # table relue / modifiée : colonne Machine à jour
         for mesh_id, r in self._node_rows.items():
-            mid = self.mgr.machine_id_of(mesh_id)
-            item = QTableWidgetItem(f"0x{mid:08X}" if mid else "non appairé")
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.tbl_mesh.setItem(r, 1, item)
+            self.tbl_mesh.setItem(r, 0, table_item(self.mgr.node_label(mesh_id)))
 
     # ---- Journaux ----
     def _on_frame(self, f: DecodedFrame) -> None:
@@ -343,11 +289,24 @@ class DebugView(QWidget):
             f"{lbl(p.src_id)}  →  {lbl(p.dst_id)}",
             fmt_sf(p.sf),
             str(p.ttl),
-            f"{p.rssi_dbm} dBm / {p.snr_db:+d} dB",
-            f"{p.tx_pwr_dbm} dBm",
-            str(p.tx_dropped),
+            "--" if p.is_tx else f"{p.rssi_dbm} dBm / {p.snr_db:+d} dB",  # mesurés en réception seulement
         ]
-        return LogEntry(f.timestamp, vals, ROW_TINTS[radio], (radio, kind))
+        return LogEntry(f.timestamp, vals, ROW_TINTS[radio], (radio, kind), self._lora_detail(f, p))
+
+    def _lora_detail(self, f: DecodedFrame, p: LoraDebugPayload) -> LoraDetail:
+        lbl = self.mgr.node_label
+        d = LoraDetail(p, lbl(p.src_id), lbl(p.dst_id))
+        pkt = p.packet
+        if pkt is None:
+            return d
+        if p.is_tx and pkt.report is None:
+            name = pkt.kind.name if isinstance(pkt.kind, LoraPayloadKind) else f"K{pkt.kind}"
+            self._sent_cmds[pkt.packet_id] = f"{name} émis à {fmt_time(f.timestamp, ms=True)}"
+            while len(self._sent_cmds) > MAX_SENT_CMDS:
+                self._sent_cmds.popitem(last=False)
+        elif pkt.report is not None and pkt.report.ack_id:
+            d.acked = self._sent_cmds.get(pkt.report.ack_id, "")
+        return d
 
     def _can_entry(self, f: DecodedFrame, rtc: str) -> LogEntry:
         if f.service == "EMCY":
@@ -377,6 +336,8 @@ class DebugView(QWidget):
             return lbl(p.local_mesh_id)
         if isinstance(p, EmcyLogPayload):
             return lbl(p.source_node_id)
+        if isinstance(p, HelloAckPayload):
+            return p.role_text
         if f.extended:
             return f"ECU · SA 0x{f.node_id:02X}"
         if isinstance(p, (TableCmdPayload, TableEntryPayload)):
