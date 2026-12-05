@@ -1,10 +1,3 @@
-/*
- * echolink_error_code_protocol.h
- *
- *  Created on: 1 déc. 2026
- *      Author: gagno
- */
-
 #ifndef INC_PROTOCOLS_ECHOLINK_ERROR_CODE_PROTOCOL_H_
 #define INC_PROTOCOLS_ECHOLINK_ERROR_CODE_PROTOCOL_H_
 

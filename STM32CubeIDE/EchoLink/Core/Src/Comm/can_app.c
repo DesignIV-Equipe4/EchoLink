@@ -1,11 +1,3 @@
-/*
- * can_app.c
- *
- *  Created on: 3 déc. 2026
- *      Author: gagno
- */
-
-
 #include "Comm/can_app.h"
 #include "Drivers/isow1044.h"
 #include "Systems/error_log.h"

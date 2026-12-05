@@ -1,10 +1,3 @@
-/*
- * echolink_lora_protocol.h
- *
- *  Created on: 26 nov. 2026
- *      Author: gagno
- */
-
 #ifndef INC_PROTOCOLS_ECHOLINK_LORA_PROTOCOL_H_
 #define INC_PROTOCOLS_ECHOLINK_LORA_PROTOCOL_H_
 

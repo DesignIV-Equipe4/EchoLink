@@ -1,10 +1,3 @@
-/*
- * base_rtc.h
- *
- *  Created on: 2 déc. 2026
- *      Author: gagno
- */
-
 #ifndef INC_SYSTEMS_BASE_RTC_H_
 #define INC_SYSTEMS_BASE_RTC_H_
 

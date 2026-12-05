@@ -1,10 +1,3 @@
-/*
- * can_app.h
- *
- *  Created on: 3 déc. 2026
- *      Author: gagno
- */
-
 #ifndef INC_COMM_CAN_APP_H_
 #define INC_COMM_CAN_APP_H_
 

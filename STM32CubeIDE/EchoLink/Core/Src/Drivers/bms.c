@@ -1,11 +1,3 @@
-/*
- * bms.c
- *
- *  Created on: 23 nov. 2026
- *      Author: gagno
- */
-
-
 #include "Drivers/bms.h"
 #include "Systems/error_log.h"
 #include <string.h>

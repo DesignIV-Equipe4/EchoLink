@@ -1,10 +1,3 @@
-/*
- * error_log.h
- *
- *  Created on: 1 déc. 2026
- *      Author: gagno
- */
-
 #ifndef INC_SYSTEMS_ERROR_LOG_H_
 #define INC_SYSTEMS_ERROR_LOG_H_
 

@@ -1,10 +1,3 @@
-/*
- * bms.h
- *
- *  Created on: 23 nov. 2026
- *      Author: gagno
- */
-
 #ifndef INC_DRIVERS_BMS_H_
 #define INC_DRIVERS_BMS_H_
 
