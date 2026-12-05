@@ -33,10 +33,15 @@ from protocols.canopen import (
     LoraDebugPayload,
     LoraPayloadKind,
     MachineStatePayload,
+    StartFail,
+    StartInfoPayload,
     TableCmd,
     TableCmdPayload,
     TableEntryPayload,
     RPM_UNKNOWN,
+    fmt_cmd_status,
+    fmt_start_fail,
+    fmt_start_phase,
     fmt_outputs,
     fmt_sf,
 )
@@ -45,7 +50,7 @@ from ui.icons import icon_clear, icon_export, icon_pause, icon_play
 from ui.theme import ROW_TINTS, pill_preset
 
 
-MESH_COLS = ["ID local", "ID machine", "État", "CMD", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
+MESH_COLS = ["ID local", "ID machine", "État", "CMD", "Démarrage", "Cause échec", "RPM", "Sorties", "SF", "RSSI / SNR", "TTL", "TX Pwr", "Drops", "Vu"]
 MAX_ROWS = 800
 
 
@@ -90,7 +95,7 @@ CAN_COLS = [
     LogColumn("Hex", 200, centered=False),
     LogColumn("Décodage", 0, centered=False),
 ]
-CAN_FILTERS = ["TOUS", "EMCY", "RPDO1", "TPDO1", "TPDO3", "TIME", "RPDO3", "TPDO4", "RPDO4", "HB", "EEC1", "J1939", "RAW"]
+CAN_FILTERS = ["TOUS", "EMCY", "RPDO1", "TPDO1", "START", "TPDO3", "TIME", "RPDO3", "TPDO4", "RPDO4", "HB", "EEC1", "J1939", "RAW"]
 
 
 class LogPanel(QFrame):
@@ -290,7 +295,10 @@ class DebugView(QWidget):
             f"#{n.mesh_id}",
             f"0x{mid:08X}" if mid else "non appairé",
             f"PERDU ({n.state.name})" if n.lost else n.state.name,
-            n.cmd_status.name,
+            fmt_cmd_status(n.cmd_status, n.cmd_result),
+            "--" if n.start_attempt == 0 else
+            f"{n.start_attempt}/{n.start_max_attempts} · {fmt_start_phase(n.start_phase)}",
+            "--" if n.start_fail == StartFail.NONE else fmt_start_fail(n.start_fail),
             "--" if n.rpm == RPM_UNKNOWN else str(n.rpm),
             out_txt,
             fmt_sf(n.sf),
@@ -363,7 +371,7 @@ class DebugView(QWidget):
         p, lbl = f.payload, self.mgr.node_label
         if isinstance(p, CmdPayload):
             return lbl(p.target_id)
-        if isinstance(p, MachineStatePayload):
+        if isinstance(p, (MachineStatePayload, StartInfoPayload)):
             return lbl(p.machine_id)
         if isinstance(p, BaseInfoPayload):
             return lbl(p.local_mesh_id)

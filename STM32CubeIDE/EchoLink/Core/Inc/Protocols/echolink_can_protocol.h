@@ -5,7 +5,7 @@
 
 // Protocol version & table limits
 #define CAN_PROTOCOL_VERSION_MAJOR  1U
-#define CAN_PROTOCOL_VERSION_MINOR  5U
+#define CAN_PROTOCOL_VERSION_MINOR  7U
 #define CAN_PROTOCOL_VERSION_PATCH  0U
 
 #define CAN_TABLE_SIZE              16U     // Slots 1..16 (0 = Base / empty)
@@ -16,7 +16,7 @@
 #define CANOPEN_TPDO1_BASE          0x180U  // STM32 -> PC   : Machine state / outputs / verdict
 #define CANOPEN_RPDO1_BASE          0x200U  // PC    -> STM32: Mesh commands
 #define CANOPEN_TPDO2_BASE          0x280U  // STM32 -> PC   : LoRa packet debug
-// 0x300 (RPDO2) free: engine RPM now comes from the ECU via J1939 EEC1 (see below)
+#define CANOPEN_START_BASE          0x300U  // Base  -> PC   : Machine start progress / failure (free RPDO2 slot)
 #define CANOPEN_TPDO3_BASE          0x380U  // Base  -> PC   : Local base station info
 #define CANOPEN_RPDO3_BASE          0x400U  // PC    -> Base : Machine table command
 #define CANOPEN_TPDO4_BASE          0x480U  // Base  -> PC   : Machine table entry / reply
@@ -33,7 +33,18 @@
 #define CAN_TPDO1_LOST_BIT          (1U << 7U)  // status_or_phase (base): machine lost (> MACHINE_LOST_MS)
 #define CAN_LORA_DIR_TX_BIT         (1U << 7U)  // pkt_kind_dir (TPDO2): 0 = RX, 1 = TX/Forward
 
+// TPDO1 status_or_phase (base): bits 0..2 CmdStatus | bits 3..6 CmdResult | bit 7 lost
+// CmdStatus: 0 NONE, 1 AWAITING_ACK, 2 ACKED, 3 REFUSED, 4 NO_ACK (node.h)
+// CmdResult: why the last command was REFUSED, 0 OK, 1 ENGINE_TURNING (protocol.h)
+#define CAN_TPDO1_CMD_STATUS_MASK   0x07U
+#define CAN_TPDO1_CMD_RESULT_SHIFT  3U
+#define CAN_TPDO1_CMD_RESULT_MASK   0x0FU
+
 // Bit-packing helpers
+#define CAN_PACK_TPDO1_STATUS(status, result, lost) \
+    ((uint8_t)(((status) & CAN_TPDO1_CMD_STATUS_MASK) | \
+               (((result) & CAN_TPDO1_CMD_RESULT_MASK) << CAN_TPDO1_CMD_RESULT_SHIFT) | \
+               ((lost) ? CAN_TPDO1_LOST_BIT : 0U)))
 #define CAN_PACK_SF_TTL(sf, ttl)    ((uint8_t)((((sf) & 0x0FU) << 4U) | ((ttl) & 0x0FU)))
 #define CAN_PACK_SF_BW(sf, bw)      ((uint8_t)((((bw) & 0x0FU) << 4U) | ((sf) & 0x0FU)))
 #define CAN_PACK_RADIO_FLAGS(state, boost, is_base, err) \
@@ -72,12 +83,25 @@ typedef struct __attribute__((packed)) {
 typedef struct __attribute__((packed)) {
     uint8_t  machine_id;      // Mesh node ID (0..255)
     uint8_t  state;           // MachineState (protocol.h)
-    uint8_t  status_or_phase; // Base: CmdStatus + bit 7 lost | Machine: StartPhase
+    uint8_t  status_or_phase; // Base: CAN_PACK_TPDO1_STATUS (CmdStatus, CmdResult, lost) | Machine: StartPhase
     uint8_t  outputs;         // Bits 0..3: CAN_OUT_*
     uint16_t rpm;             // RPM_UNKNOWN = 0xFFFF
     int8_t   rssi_dbm;        // Latest LoRa RSSI
     int8_t   snr_db;          // Latest LoRa SNR
 } can_tpdo1_state_t;
+
+// START (8B) : STM32 Base -> PC (Machine start progress, sent with TPDO1 on change)
+// fail, lora-comm StartFail: 0 NONE, 1 NO_J1939, 2 ENGINE_TURNING, 3 TURNED_IN_HORN,
+// 4 NO_CATCH, 5 NOT_RUNNING, 6 J1939_LOST
+typedef struct __attribute__((packed)) {
+    uint8_t  machine_id;      // Local ID (1..16)
+    uint8_t  state;           // MachineState, as TPDO1 (frame self-contained)
+    uint8_t  phase;           // StartPhase: STARTING = current, START_FAILED = where it ended, else NONE
+    uint8_t  attempt;         // Start attempt, 1-based (0 when not starting)
+    uint8_t  max_attempts;    // NodeConfig.start_attempts (same firmware constants as the machine)
+    uint8_t  fail;            // StartFail of the last failed attempt of this start (NONE otherwise)
+    uint8_t  reserved[2];
+} can_start_info_t;
 
 // TPDO2 (8B) : STM32 -> PC (LoRa packet debug)
 typedef struct __attribute__((packed)) {
@@ -153,6 +177,7 @@ typedef struct __attribute__((packed)) {
 // Payload size assertions
 _Static_assert(sizeof(can_rpdo1_cmd_t)         == 4U, "RPDO1 size mismatch");
 _Static_assert(sizeof(can_tpdo1_state_t)       == 8U, "TPDO1 size mismatch");
+_Static_assert(sizeof(can_start_info_t)        == 8U, "START size mismatch");
 _Static_assert(sizeof(can_tpdo2_lora_debug_t)  == 8U, "TPDO2 size mismatch");
 _Static_assert(sizeof(can_tpdo3_base_info_t)   == 8U, "TPDO3 size mismatch");
 _Static_assert(sizeof(can_rpdo3_table_cmd_t)   == 6U, "RPDO3 size mismatch");

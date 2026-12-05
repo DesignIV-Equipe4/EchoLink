@@ -12,12 +12,16 @@ from protocols.canopen import (
     BaseInfoPayload,
     BaseTimePayload,
     CanCommand,
+    CmdResult,
     CmdStatus,
     DecodedFrame,
     LoraDebugPayload,
     MachineState,
     MachineStatePayload,
     EmcyLogPayload,
+    StartFail,
+    StartInfoPayload,
+    StartPhase,
     MACHINE_TABLE_SIZE,
     RPM_UNKNOWN,
     TableCmd,
@@ -28,6 +32,8 @@ from protocols.canopen import (
     encode_rpdo4,
     fmt_machine_id,
     fmt_outputs,
+    fmt_start_fail,
+    fmt_start_phase,
 )
 from protocols.error_codes import ErrSeverity
 
@@ -37,7 +43,14 @@ class MeshNodeInfo:
     mesh_id: int
     state: MachineState = MachineState.STOPPED
     cmd_status: CmdStatus = CmdStatus.NONE
+    cmd_result: int = CmdResult.OK  # raison si cmd_status == REFUSED
     rpm: int = RPM_UNKNOWN
+    # démarrage (trame START) : phase en cours ou là où il a échoué, essai, cause
+    start_state: object = None  # MachineState de la dernière trame START
+    start_phase: int = StartPhase.NONE
+    start_attempt: int = 0
+    start_max_attempts: int = 0
+    start_fail: int = StartFail.NONE
     outputs: int = 0
     sf: int = 0
     rssi_dbm: int = 0
@@ -243,6 +256,18 @@ class EchoLinkManager(QObject):
             self.nodes[mesh_id] = MeshNodeInfo(mesh_id=mesh_id)
         return self.nodes[mesh_id]
 
+    @staticmethod
+    def _start_event(p: StartInfoPayload) -> str:
+        """Ligne du fil pour un changement de progression du démarrage."""
+        if p.attempt == 0:
+            return ""  # pas de démarrage : l'état (TPDO1) le dit déjà
+        if p.state == MachineState.START_FAILED:
+            return (f"ÉCHEC DÉMARRAGE après {p.attempt_text} essais, en {fmt_start_phase(p.phase)} : "
+                    f"{fmt_start_fail(p.fail)}")
+        if p.phase == StartPhase.PAUSE:
+            return f"essai {p.attempt_text} échoué : {fmt_start_fail(p.fail)}"
+        return f"essai {p.attempt_text} · {fmt_start_phase(p.phase)}"
+
     def _on_frame(self, frame: DecodedFrame) -> None:
         self.frame_logged.emit(frame)
         if frame.direction == "TX":
@@ -255,13 +280,14 @@ class EchoLinkManager(QObject):
 
         if isinstance(p, MachineStatePayload):
             node = self._get_node(p.machine_id)
-            prev = (node.state, node.cmd_status, node.lost, node.last_seen)
+            prev = (node.state, node.cmd_status, node.cmd_result, node.lost, node.last_seen)
             node.lost = p.lost
             node.state = p.state if isinstance(p.state, MachineState) else MachineState.STOPPED
             try:
                 node.cmd_status = CmdStatus(p.status_or_phase)
             except ValueError:
                 node.cmd_status = CmdStatus.NONE
+            node.cmd_result = p.cmd_result
             node.rpm = p.rpm
             node.outputs = p.outputs
             node.rssi_dbm = p.rssi_dbm
@@ -272,8 +298,23 @@ class EchoLinkManager(QObject):
                 node.last_error_text = ""
             self.node_updated.emit(node)
             # base : TPDO1 sur changement + renvoi complet à la connexion (RPDO4) ; fil seulement si état changé
-            if prev[3] == 0.0 or prev[:3] != (node.state, node.cmd_status, node.lost):
+            if prev[4] == 0.0 or prev[:4] != (node.state, node.cmd_status, node.cmd_result, node.lost):
                 self.activity_event.emit(f"{self.node_label(p.machine_id)} : {frame.summary}")
+
+        elif isinstance(p, StartInfoPayload):
+            node = self._get_node(p.machine_id)
+            prev = (node.start_phase, node.start_attempt, node.start_fail)
+            prev_state = node.start_state
+            node.start_state = p.state
+            node.start_phase = p.phase
+            node.start_attempt = p.attempt
+            node.start_max_attempts = p.max_attempts
+            node.start_fail = p.fail
+            self.node_updated.emit(node)
+            if (prev, prev_state) != ((p.phase, p.attempt, p.fail), p.state) and frame.direction == "RX":
+                msg = self._start_event(p)
+                if msg:
+                    self.activity_event.emit(f"{self.node_label(p.machine_id)} : {msg}")
 
         elif isinstance(p, LoraDebugPayload):
             # côté machine de la trame : dst en TX (base -> machine), src en RX
@@ -331,14 +372,14 @@ class EchoLinkManager(QObject):
             if 1 <= p.source_node_id <= MACHINE_TABLE_SIZE:
                 node = self._get_node(p.source_node_id)
                 node.last_error_code = p.error_code
-                node.last_error_text = f"[{p.decoded.module_name}] {p.decoded.description}"
+                node.last_error_text = f"[{p.decoded.module_name}] {p.full_description}"
                 node.last_seen = frame.timestamp
                 self.node_updated.emit(node)
 
             self.emcy_received.emit(p)
             self.activity_event.emit(
                 f"ERREUR {self.node_label(p.source_node_id)} [{p.decoded.domain_name}/{p.decoded.module_name}] : "
-                f"{p.decoded.description} (det=0x{p.detail_lo:02X})"
+                f"{p.full_description} (det=0x{p.detail_lo:02X})"
             )
             if p.decoded.severity_id >= ErrSeverity.ERROR:
                 self.toast.emit(f"{self.node_label(p.source_node_id)} — {p.decoded.description}")

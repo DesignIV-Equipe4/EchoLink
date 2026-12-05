@@ -28,17 +28,23 @@ typedef struct {
   uint32_t ack_timeout_ms;   // base: command not answered -> CMD_NO_ACK
   uint16_t running_rpm;      // rpm >= this with key on means running
   uint32_t horn_ms;          // one blast before cranking; 0 = no horn
-  uint32_t start_check_ms;   // max wait for a known rpm 0 before cranking
+  uint32_t start_check_ms;   // key on: max wait for J1939 (first reading)
   uint32_t start_attempt_ms; // max time on the starter
   uint16_t crank_rpm;        // rpm >= this on the starter: engine caught
   uint32_t crank_hold_ms;    // starter kept this long once crank_rpm reached
   uint32_t start_settle_ms;  // key back to on, then wait before checking rpm
   uint8_t start_attempts;    // first try included
-  uint32_t start_attempt_pause_ms; // key kept on between attempts
+  uint32_t start_attempt_pause_ms; // key off between attempts, > J1939 stale
   uint32_t stop_timeout_ms;
 } NodeConfig;
 
-typedef enum { CMD_NONE, CMD_AWAITING_ACK, CMD_ACKED, CMD_NO_ACK } CmdStatus;
+typedef enum {
+  CMD_NONE,
+  CMD_AWAITING_ACK,
+  CMD_ACKED,   // accepted
+  CMD_REFUSED, // acked, not carried out: cmd_result says why
+  CMD_NO_ACK,
+} CmdStatus;
 
 typedef struct {
   uint32_t id;
@@ -47,7 +53,9 @@ typedef struct {
   uint32_t last_seen_ms;
   uint8_t phase;   // StartPhase, last reported
   uint8_t attempt; // last reported
+  uint8_t fail;    // StartFail, last reported
   CmdStatus cmd;   // status of the last command sent
+  uint8_t cmd_result; // CmdResult from its ack, OK until acked
   uint32_t cmd_id;
   uint32_t cmd_sent_ms;
   uint16_t last_error;
@@ -86,8 +94,8 @@ typedef struct {
   uint32_t since_ms;       // start of the current state / start phase
   uint8_t attempt;         // 1-based, meaningful as phase
   StartPhase phase;        // also kept in START_FAILED, else PHASE_NONE
-  uint32_t check_since_ms; // PHASE_CHECK timer, kept across horn -> check
-  int rpm_heard;           // J1939 read during this start: losing it stops
+  StartFail fail;          // last failed attempt of this start, as phase
+  int rpm_heard;           // J1939 read this attempt: losing it fails it
   uint32_t last_report_ms;
   uint16_t last_error;
   uint16_t last_error_detail;

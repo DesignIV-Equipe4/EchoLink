@@ -8,10 +8,6 @@ static uint32_t now(Node *n) { return n->pf.now_ms(n->pf.ctx); }
 static uint16_t rpm(Node *n) { return n->pf.engine_rpm(n->pf.ctx); }
 static uint32_t elapsed(Node *n, uint32_t since) { return now(n) - since; }
 
-static int is_engine_running(Node *n) {
-  uint16_t r = rpm(n);
-  return r != RPM_UNKNOWN && r >= n->cfg.running_rpm;
-}
 static int is_engine_turning(Node *n) {
   uint16_t r = rpm(n);
   return r != RPM_UNKNOWN && r > 0;
@@ -98,15 +94,17 @@ static uint32_t send_packet(Node *n, uint32_t dest, PayloadKind kind,
 // MACHINE
 //
 
-static void send_report(Node *n, uint32_t ack_id) {
+static void send_report_result(Node *n, uint32_t ack_id, CmdResult result) {
   // START_FAILED keeps where the start ended
   int starting =
       n->state == MACHINE_STARTING || n->state == MACHINE_START_FAILED;
   PayloadValue v = {
       .report = {.ack_id = ack_id,
+                 .result = (uint8_t)result,
                  .state = (uint8_t)n->state,
                  .phase = (uint8_t)(starting ? n->phase : PHASE_NONE),
                  .attempt = starting ? n->attempt : 0,
+                 .fail = (uint8_t)(starting ? n->fail : FAIL_NONE),
                  .rpm = rpm(n),
                  .error_code = n->last_error,
                  .error_detail = n->last_error_detail,
@@ -116,9 +114,14 @@ static void send_report(Node *n, uint32_t ack_id) {
   n->last_report_ms = now(n);
 }
 
+static void send_report(Node *n, uint32_t ack_id) {
+  send_report_result(n, ack_id, CMD_RESULT_OK);
+}
+
 static void set_beacon(Node *n) {
-  // cases for beacon:
-  // - starting
+  // cases for beacon (our relays may hold the engine; not STOPPED with the
+  // engine turning by hand):
+  // - starting, all phases
   // - running
   // - stopping
   // - failed stop : still running
@@ -132,6 +135,7 @@ static void set_state(Node *n, MachineState s, uint32_t ack_id) {
   n->state = s;
   if (s != MACHINE_STARTING && s != MACHINE_START_FAILED) {
     n->phase = PHASE_NONE;
+    n->fail = FAIL_NONE;
   }
   set_beacon(n);
   n->since_ms = now(n);
@@ -145,18 +149,12 @@ static void enter_phase(Node *n, StartPhase phase) {
   send_report(n, 0);
 }
 
-// stop everything: horn, key (engine), beacon goes off with the state
-static void start_failed(Node *n) {
-  n->pf.horn(n->pf.ctx, 0);
-  n->pf.key_off(n->pf.ctx);
-  set_state(n, MACHINE_START_FAILED, 0);
-}
-
-// key on (powers the ECU, J1939 starts), then wait for a known rpm 0
-static void begin_check(Node *n) {
+// key on (powers the ECU, J1939 starts); CHECK then waits for its first
+// reading. Caller reports the new attempt
+static void begin_attempt(Node *n) {
+  n->rpm_heard = 0;
+  n->phase = PHASE_CHECK;
   n->pf.key_on(n->pf.ctx);
-  n->check_since_ms = now(n);
-  enter_phase(n, PHASE_CHECK);
 }
 
 static void begin_crank(Node *n) {
@@ -164,12 +162,17 @@ static void begin_crank(Node *n) {
   enter_phase(n, PHASE_CRANK);
 }
 
-static void attempt_failed(Node *n) {
+// horn and key off (starter released, engine stopped), then pause before the
+// next attempt, beacon kept on. After the last one: START_FAILED, beacon off,
+// phase kept where it failed. why is reported until the start ends
+static void attempt_failed(Node *n, StartFail why) {
+  n->fail = why;
+  n->pf.horn(n->pf.ctx, 0);
+  n->pf.key_off(n->pf.ctx);
   if (n->attempt >= n->cfg.start_attempts) {
-    start_failed(n);
+    set_state(n, MACHINE_START_FAILED, 0);
     return;
   }
-  // key and beacon stay on; reported with the attempt that failed
   enter_phase(n, PHASE_PAUSE);
 }
 
@@ -182,15 +185,14 @@ static void machine_handle(Node *n, const Packet *p) {
       // already starting / running
       send_report(n, ack);
     } else if (is_engine_turning(n)) {
-      // refuse: never crank a turning engine, even a stopping one
-      send_report(n, ack);
+      // our key is off and it turns: by hand, spinning down, ECU after-run...
+      // never crank a turning engine, state unchanged
+      send_report_result(n, ack, CMD_RESULT_ENGINE_TURNING);
     } else {
       // ack at once, key on, then wait for J1939 to read rpm 0
       n->attempt = 1;
-      n->rpm_heard = 0;
-      n->phase = PHASE_CHECK;
-      n->check_since_ms = now(n);
-      n->pf.key_on(n->pf.ctx);
+      n->fail = FAIL_NONE;
+      begin_attempt(n);
       set_state(n, MACHINE_STARTING, ack);
     }
     break;
@@ -211,66 +213,59 @@ static void machine_handle(Node *n, const Packet *p) {
 static void machine_starting_tick(Node *n, uint16_t r) {
   uint32_t t = elapsed(n, n->since_ms);
 
-  // unknown is only expected while the ECU boots: once heard, J1939 lost
-  // stops everything (horn, starter, key)
-  if (r != RPM_UNKNOWN) {
-    n->rpm_heard = 1;
-  } else if (n->rpm_heard) {
-    start_failed(n);
+  if (n->phase == PHASE_PAUSE) {
+    // key off: unknown expected, J1939 heard again in the next CHECK
+    if (t < n->cfg.start_attempt_pause_ms) {
+      return;
+    }
+    // still turning: CHECK fails the attempt on its first reading
+    n->attempt++;
+    begin_attempt(n);
+    enter_phase(n, PHASE_CHECK);
     return;
   }
 
-  // started by hand before we crank: don't crank a running engine
-  if ((n->phase == PHASE_CHECK || n->phase == PHASE_HORN ||
-       n->phase == PHASE_PAUSE) &&
-      is_engine_running(n)) {
-    n->pf.horn(n->pf.ctx, 0);
-    set_state(n, MACHINE_RUNNING, 0);
+  // unknown is only expected while the ECU boots in CHECK: once heard, J1939
+  // lost fails the attempt (horn, starter, key off). From here on, past CHECK,
+  // r is always known
+  if (r != RPM_UNKNOWN) {
+    n->rpm_heard = 1;
+  } else if (n->rpm_heard) {
+    attempt_failed(n, FAIL_J1939_LOST);
     return;
   }
 
   switch (n->phase) {
-  case PHASE_PAUSE:
-    if (t < n->cfg.start_attempt_pause_ms) {
-      break;
-    }
-    n->attempt++;
-    begin_check(n);
-    // fallthrough
   case PHASE_CHECK:
-    if (r == 0 && n->cfg.horn_ms == 0) {
+    if (r == RPM_UNKNOWN) {
+      if (t >= n->cfg.start_check_ms) {
+        attempt_failed(n, FAIL_NO_J1939); // never crank blind
+      }
+    } else if (r != 0) {
+      // first reading not 0: never crank a turning engine
+      attempt_failed(n, FAIL_ENGINE_TURNING);
+    } else if (n->cfg.horn_ms == 0) {
       begin_crank(n);
-    } else if (r == 0) {
+    } else {
       n->pf.horn(n->pf.ctx, 1);
       enter_phase(n, PHASE_HORN);
-    } else if (elapsed(n, n->check_since_ms) >= n->cfg.start_check_ms) {
-      // no J1939 with the key on, or still turning: never crank blind
-      start_failed(n);
     }
     break;
   case PHASE_HORN:
-    if (t < n->cfg.horn_ms) {
-      break;
-    }
-    n->pf.horn(n->pf.ctx, 0);
     if (r != 0) {
-      // turned by hand: check again; the check timer is kept and tested here,
-      // so the engine turning after every horn can't loop forever
-      if (elapsed(n, n->check_since_ms) >= n->cfg.start_check_ms) {
-        start_failed(n);
-      } else {
-        enter_phase(n, PHASE_CHECK);
-      }
-      break;
+      attempt_failed(n, FAIL_TURNED_IN_HORN);
+    } else if (t >= n->cfg.horn_ms) {
+      n->pf.horn(n->pf.ctx, 0);
+      begin_crank(n);
     }
-    begin_crank(n);
     break;
   case PHASE_CRANK:
-    if (r != RPM_UNKNOWN && r >= n->cfg.crank_rpm) {
+    if (r >= n->cfg.crank_rpm) {
       enter_phase(n, PHASE_CRANK_HOLD);
     } else if (t >= n->cfg.start_attempt_ms) {
-      n->pf.key_on(n->pf.ctx);
-      enter_phase(n, PHASE_SETTLE);
+      // never caught: skip SETTLE, so an engine that never reached crank_rpm
+      // can't be deemed running
+      attempt_failed(n, FAIL_NO_CATCH);
     }
     break;
   case PHASE_CRANK_HOLD:
@@ -283,12 +278,10 @@ static void machine_starting_tick(Node *n, uint16_t r) {
     if (t < n->cfg.start_settle_ms) {
       break;
     }
-    if (r == RPM_UNKNOWN) {
-      start_failed(n); // already caught above, kept so unknown never runs
-    } else if (r >= n->cfg.running_rpm) {
-      set_state(n, MACHINE_RUNNING, 0);
+    if (r >= n->cfg.running_rpm) {
+      set_state(n, MACHINE_RUNNING, 0); // key on and beacon stay on
     } else {
-      attempt_failed(n);
+      attempt_failed(n, FAIL_NOT_RUNNING);
     }
     break;
   default:
@@ -328,13 +321,8 @@ static void machine_tick(Node *n) {
       set_state(n, MACHINE_STOPPED, 0);
     }
     break;
-  case MACHINE_STOPPED:
-  case MACHINE_START_FAILED:
-    if (r >= n->cfg.running_rpm) {
-      // started externally or misread at boot
-      set_state(n, MACHINE_RUNNING, 0);
-    }
-    break;
+  // STOPPED, START_FAILED: our relays are off, the state stays whatever the
+  // engine does (by hand); reports carry its rpm
   default:
     break;
   }
@@ -376,6 +364,7 @@ static void base_handle(Node *n, const Packet *p) {
   e->state = r->state;
   e->phase = r->phase;
   e->attempt = r->attempt;
+  e->fail = r->fail;
   e->rpm = r->rpm;
   e->battery = r->battery;
   e->last_seen_ms = now(n);
@@ -390,7 +379,8 @@ static void base_handle(Node *n, const Packet *p) {
     }
   }
   if (r->ack_id != 0 && e->cmd != CMD_NONE && r->ack_id == e->cmd_id) {
-    e->cmd = CMD_ACKED;
+    e->cmd_result = r->result;
+    e->cmd = r->result == CMD_RESULT_OK ? CMD_ACKED : CMD_REFUSED;
   }
 }
 
@@ -425,7 +415,8 @@ int node_init(Node *n, NodeRole role, const NodeConfig *cfg, Platform pf) {
   if (n->my_id == BASE_ID) {
     return 0;
   }
-  n->state = is_engine_running(n) ? MACHINE_RUNNING : MACHINE_STOPPED;
+  // not started by us since boot: an engine turning now is not ours
+  n->state = MACHINE_STOPPED;
   n->since_ms = now(n);
   n->pf.horn(n->pf.ctx, 0);
   set_beacon(n);
@@ -490,6 +481,7 @@ int node_send_command(Node *n, uint32_t machine_id, PayloadKind kind) {
     return 0;
   }
   e->cmd = CMD_AWAITING_ACK;
+  e->cmd_result = CMD_RESULT_OK;
   e->cmd_id = id;
   e->cmd_sent_ms = now(n);
   return 1;

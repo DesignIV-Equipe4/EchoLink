@@ -23,7 +23,17 @@ from PySide6.QtWidgets import (
 
 from core.manager import BaseStationInfo, EchoLinkManager, MeshNodeInfo
 from core.simulator import EEC1_PERIOD_MS, SimSettings
-from protocols.canopen import CmdStatus, MACHINE_TABLE_SIZE, MachineState, OUTPUT_DEFS, RPM_UNKNOWN
+from protocols.canopen import (
+    CmdStatus,
+    MACHINE_TABLE_SIZE,
+    MachineState,
+    OUTPUT_DEFS,
+    RPM_UNKNOWN,
+    StartFail,
+    fmt_cmd_status,
+    fmt_start_fail,
+    fmt_start_phase,
+)
 from protocols.j1939 import encode_eec1, rpm_to_raw
 from ui.base_info_card import BaseInfoCard
 from ui.icons import icon_play, icon_reset, icon_stop
@@ -133,6 +143,10 @@ class ControlView(QWidget):
         self.lbl_cmd_pill = QLabel("CMD : --")
         self.lbl_cmd_pill.setStyleSheet(pill_preset("muted"))
 
+        # démarrage : essai / phase, visible pendant STARTING et après START_FAILED
+        self.lbl_start_pill = QLabel("")
+        self.lbl_start_pill.setVisible(False)
+
         self.lbl_rf_pill = QLabel("RF : -- dBm")
         self.lbl_rf_pill.setStyleSheet(pill_preset("muted"))
 
@@ -141,9 +155,15 @@ class ControlView(QWidget):
         top.addSpacing(6)
         top.addWidget(self.lbl_state_pill)
         top.addWidget(self.lbl_cmd_pill)
+        top.addWidget(self.lbl_start_pill)
         top.addStretch()
         top.addWidget(self.lbl_rf_pill)
         hl.addLayout(top)
+
+        # cause du dernier essai échoué de ce démarrage
+        self.lbl_start_fail = QLabel("")
+        self.lbl_start_fail.setVisible(False)
+        hl.addWidget(self.lbl_start_fail)
 
         mid = QHBoxLayout()
         mid.setSpacing(10)
@@ -411,6 +431,8 @@ class ControlView(QWidget):
         self.lbl_state_pill.setStyleSheet(pill_preset("neutral"))
         self.lbl_cmd_pill.setText("CMD : --")
         self.lbl_cmd_pill.setStyleSheet(pill_preset("muted"))
+        self.lbl_start_pill.setVisible(False)
+        self.lbl_start_fail.setVisible(False)
         self.lbl_rf_pill.setText("RF : -- dBm")
         self.lbl_base_rpm.setText("-- RPM")
         for _bit, name, btn in self._out_buttons:
@@ -444,14 +466,23 @@ class ControlView(QWidget):
             self.lbl_last_err.setVisible(False)
 
         text, preset = STATE_VISUALS.get(node.state, ("INCONNU", "neutral"))
+        # l'état décrit nos relais : relais coupés et moteur qui tourne = pas par nous
+        if node.state in (MachineState.STOPPED, MachineState.START_FAILED) and node.rpm not in (0, RPM_UNKNOWN):
+            text, preset = f"{text} · MOTEUR TOURNE (HORS COMMANDE)", "warn"
         if node.lost:
             text, preset = f"PERDU ({text})", "danger"
         self.lbl_state_pill.setText(text)
         self.lbl_state_pill.setStyleSheet(pill_preset(preset))
 
-        cmd_preset = "success" if node.cmd_status == CmdStatus.ACKED else ("danger" if node.cmd_status == CmdStatus.NO_ACK else "muted")
-        self.lbl_cmd_pill.setText(f"CMD : {node.cmd_status.name}")
+        cmd_preset = {
+            CmdStatus.ACKED: "success",
+            CmdStatus.REFUSED: "warn",
+            CmdStatus.NO_ACK: "danger",
+        }.get(node.cmd_status, "muted")
+        self.lbl_cmd_pill.setText(f"CMD : {fmt_cmd_status(node.cmd_status, node.cmd_result)}")
         self.lbl_cmd_pill.setStyleSheet(pill_preset(cmd_preset))
+
+        self._show_start(node)
 
         self.lbl_rf_pill.setText(f"RF : {node.rssi_dbm} dBm · {node.snr_db:+d} dB")
         self.lbl_base_rpm.setText("-- RPM" if node.rpm == RPM_UNKNOWN else f"{node.rpm} RPM")
@@ -462,6 +493,29 @@ class ControlView(QWidget):
             btn.setChecked(is_on)
             btn.setText(f"{name}\n{'ON' if is_on else 'OFF'}")
             btn.blockSignals(False)
+
+    def _show_start(self, node: MeshNodeInfo) -> None:
+        failed = node.state == MachineState.START_FAILED
+        starting = node.state == MachineState.STARTING
+        if (starting or failed) and node.start_attempt:
+            att = f"{node.start_attempt}/{node.start_max_attempts}"
+            if failed:
+                text, preset = f"ARRÊTÉ EN {fmt_start_phase(node.start_phase)} · ESSAI {att}", "danger"
+            else:
+                text, preset = f"ESSAI {att} · {fmt_start_phase(node.start_phase)}", "warn"
+            self.lbl_start_pill.setText(text)
+            self.lbl_start_pill.setStyleSheet(pill_preset(preset))
+            self.lbl_start_pill.setVisible(True)
+        else:
+            self.lbl_start_pill.setVisible(False)
+
+        if (starting or failed) and node.start_fail != StartFail.NONE:
+            what = "Cause de l'échec" if failed else "Essai précédent échoué"
+            self.lbl_start_fail.setText(f"{what} : {fmt_start_fail(node.start_fail)}")
+            self.lbl_start_fail.setStyleSheet(pill_preset("danger" if failed else "warn"))
+            self.lbl_start_fail.setVisible(True)
+        else:
+            self.lbl_start_fail.setVisible(False)
 
     def _on_sim_updated(self, status: str, rpm: int, attempts: int, pct: int, cranking: bool) -> None:
         self.lbl_sim_rpm.setText(f"{rpm} RPM")

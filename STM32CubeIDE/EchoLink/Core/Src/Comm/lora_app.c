@@ -44,6 +44,13 @@ extern iwdg_t iwdg_dev;
 #define BEACON_PORT PWR_IO1_GPIO_Port
 #define BEACON_PIN PWR_IO1_Pin
 
+// machine: no EEC1 for this long = RPM_UNKNOWN (ECU off, sends every 10..50 ms)
+#define ENGINE_RPM_STALE_MS 1000U
+// key off between attempts: the next CHECK must not read an rpm from before
+#define START_ATTEMPT_PAUSE_MS 10000U
+_Static_assert(START_ATTEMPT_PAUSE_MS > ENGINE_RPM_STALE_MS,
+               "start pause must outlast the J1939 staleness delay");
+
 // starting values, most need measuring on hardware
 static const NodeConfig node_cfg = {
     .default_ttl = 8,
@@ -52,13 +59,13 @@ static const NodeConfig node_cfg = {
     .ack_timeout_ms = 5000,
     .running_rpm = 450,
     .horn_ms = 5000,         // one blast before each crank
-    .start_check_ms = 10000, // ECU boot + spin-down, needs measuring
+    .start_check_ms = 10000, // key on -> first J1939 reading (ECU boot), needs measuring
     .start_attempt_ms = 30000, // max on the starter
     .crank_rpm = 900,          // engine caught: release the starter
     .crank_hold_ms = 1000,     // starter kept after crank_rpm
     .start_settle_ms = 2000,
     .start_attempts = 3, // then START_FAILED, all off
-    .start_attempt_pause_ms = 10000,
+    .start_attempt_pause_ms = START_ATTEMPT_PAUSE_MS, // key off, beacon on
     .stop_timeout_ms = 15000,
 };
 
@@ -110,9 +117,12 @@ static void log_frame(const uint8_t *buf, size_t len) {
          (unsigned int)p.payload.kind);
   if (p.payload.kind == PAYLOAD_REPORT) {
     const ReportPayload *r = &p.payload.value.report;
-    printf(" ack=%lu state=%u phase=%u try=%u rpm=%u err=0x%04X det=0x%04X",
-           (unsigned long)r->ack_id, (unsigned int)r->state,
+    printf(" ack=%lu res=%u state=%u phase=%u try=%u fail=%u rpm=%u"
+           " err=0x%04X det=0x%04X",
+           (unsigned long)r->ack_id, (unsigned int)r->result,
+           (unsigned int)r->state,
            (unsigned int)r->phase, (unsigned int)r->attempt,
+           (unsigned int)r->fail,
            (unsigned int)r->rpm, (unsigned int)r->error_code,
            (unsigned int)r->error_detail);
     // 0.1 V and 0.1 A, soc 255 = unknown
@@ -166,16 +176,33 @@ static void send_time_frame(void) {
   (void)CanApp_SendPdo(CANOPEN_TIME_BASE, &t, sizeof(t));
 }
 
-// last TPDO1 sent per local id, canTask only
+// last TPDO1 / START sent per local id, canTask only
 static can_tpdo1_state_t tpdo1_sent[CAN_TABLE_SIZE];
 static uint8_t tpdo1_valid[CAN_TABLE_SIZE];
+static can_start_info_t start_sent[CAN_TABLE_SIZE];
+static uint8_t start_valid[CAN_TABLE_SIZE];
 
-// next telemetry tick sends every TPDO1, changed or not (EchoNexus connected)
+// next telemetry tick sends every TPDO1 / START, changed or not (EchoNexus
+// connected)
 static void tpdo1_resend_all(void) {
   memset(tpdo1_valid, 0, sizeof(tpdo1_valid));
+  memset(start_valid, 0, sizeof(start_valid));
 }
 
-// canTask, every 100 ms: TPDO1 per known machine when it changed
+// sends frame when it differs from *last, or *valid is 0
+// not sent (TX queue full): retried on the next tick
+static void send_on_change(uint32_t cob_base, const void *frame, void *last,
+                           uint8_t *valid, uint8_t len) {
+  if (*valid && memcmp(frame, last, len) == 0) {
+    return;
+  }
+  if (CanApp_SendPdo(cob_base, frame, len)) {
+    memcpy(last, frame, len);
+    *valid = 1U;
+  }
+}
+
+// canTask, every 100 ms: TPDO1 + START per known machine when they changed
 // (LoRa report, command status, lost), TPDO3 + TIME every 1 s
 static void on_can_telemetry(void) {
   static uint32_t last_ms;
@@ -214,22 +241,26 @@ static void on_can_telemetry(void) {
     can_tpdo1_state_t f = {
         .machine_id = local,
         .state = e.state,
-        .status_or_phase =
-            (uint8_t)((uint8_t)e.cmd | (lost ? CAN_TPDO1_LOST_BIT : 0U)),
+        .status_or_phase = CAN_PACK_TPDO1_STATUS((uint8_t)e.cmd, e.cmd_result, lost),
         .outputs = 0U, // not in LoRa reports
         .rpm = e.rpm,
         .rssi_dbm = link_rssi[local - 1U],
         .snr_db = link_snr[local - 1U],
     };
     uint8_t i = local - 1U;
-    if (tpdo1_valid[i] && memcmp(&f, &tpdo1_sent[i], sizeof(f)) == 0) {
-      continue;
-    }
-    // not sent (TX mailbox full): retried on the next tick
-    if (CanApp_SendTpdo1(&f)) {
-      tpdo1_sent[i] = f;
-      tpdo1_valid[i] = 1U;
-    }
+    send_on_change(CANOPEN_TPDO1_BASE, &f, &tpdo1_sent[i], &tpdo1_valid[i],
+                   sizeof(f));
+
+    can_start_info_t s = {
+        .machine_id = local,
+        .state = e.state,
+        .phase = e.phase,
+        .attempt = e.attempt,
+        .max_attempts = node_cfg.start_attempts,
+        .fail = e.fail,
+    };
+    send_on_change(CANOPEN_START_BASE, &s, &start_sent[i], &start_valid[i],
+                   sizeof(s));
   }
 
   if (!periodic) {
@@ -372,11 +403,8 @@ void fw_key_off(void) {
 }
 
 //
-// machine: engine speed from the ECU, J1939 EEC1
+// machine: engine speed from the ECU, J1939 EEC1 (ENGINE_RPM_STALE_MS above)
 //
-
-// no EEC1 for this long = RPM_UNKNOWN (ECU off, sends every 10..50 ms)
-#define ENGINE_RPM_STALE_MS 1000U
 
 // written by canTask, read by loraTask
 static uint16_t ecu_rpm = RPM_UNKNOWN;
@@ -444,7 +472,59 @@ static void check_mesh_errors(void) {
     if (e->cmd == CMD_NO_ACK && cmd[i] != CMD_NO_ACK) {
       ErrLog_PushRemote(e->id, e->cmd_id, ERR_MESH_ACK_TIMEOUT, 0);
     }
+    // acked but not carried out: machine state unchanged, log why
+    if (e->cmd == CMD_REFUSED && cmd[i] != CMD_REFUSED) {
+      err_code_t code = e->cmd_result == CMD_RESULT_ENGINE_TURNING
+                            ? ERR_ENG_START_REFUSED_TURN
+                            : ERR_MESH_CMD_REFUSED;
+      ErrLog_PushRemote(e->id, e->cmd_id, code, e->cmd_result);
+    }
     cmd[i] = e->cmd;
+  }
+}
+
+// base: logs how a start or a run ended, from the state changes in reports
+// NOTE: a lost STOPPING report makes a STOP read as a stall
+static void check_machine_outcomes(void) {
+  // same index as machines, last state heard, STATE_UNSEEN until heard
+  enum { STATE_UNSEEN = 0xFFU };
+  static uint8_t prev[LORA_MAX_MACHINES];
+  static int init;
+  if (!init) {
+    memset(prev, STATE_UNSEEN, sizeof(prev));
+    init = 1;
+  }
+
+  for (size_t i = 0; i < node.machine_count; i++) {
+    const MachineEntry *e = &node.machines[i];
+    if (e->last_seen_ms == 0U) {
+      continue; // commanded, never heard
+    }
+    uint8_t was = prev[i];
+    prev[i] = e->state;
+    // first report: what came before is unknown
+    if (was == STATE_UNSEEN || was == e->state) {
+      continue;
+    }
+    switch (e->state) {
+    case MACHINE_START_FAILED:
+      // every attempt failed, detail = StartFail of the last one
+      ErrLog_PushRemote(e->id, 0, ERR_ENG_START_MAX_ROUNDS, e->fail);
+      break;
+    case MACHINE_STOP_FAILED:
+      ErrLog_PushRemote(e->id, 0, ERR_ENG_STOP_TIMEOUT, 0);
+      break;
+    case MACHINE_STOPPED:
+      // not through STOPPING: the machine stopped it, detail 1 = J1939 lost,
+      // 0 = stalled (rpm 0)
+      if (was == MACHINE_RUNNING) {
+        ErrLog_PushRemote(e->id, 0, ERR_ENG_STALLED,
+                          e->rpm == RPM_UNKNOWN ? 1U : 0U);
+      }
+      break;
+    default:
+      break;
+    }
   }
 }
 
@@ -512,6 +592,7 @@ static void lora_task(void *argument) {
     }
     platform_fw_poll(&node);
     check_mesh_errors();
+    check_machine_outcomes();
     check_new_machines();
 
     // watchdog heartbeat: lora task is alive

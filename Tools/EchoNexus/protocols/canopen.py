@@ -6,7 +6,7 @@ import datetime
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Any, Optional, Tuple
-from protocols.error_codes import DecodedErrCode, decode_err_code
+from protocols.error_codes import DecodedErrCode, ErrModule, decode_err_code
 from protocols.j1939 import decode_eec1, id_pgn, id_sa
 
 
@@ -26,7 +26,11 @@ OUTPUT_DEFS: tuple[tuple[int, str, str], ...] = (
 )
 
 LORA_DIR_TX_BIT = 1 << 7
-TPDO1_LOST_BIT = 1 << 7  # status_or_phase (base) : machine perdue, plus de rapport
+# TPDO1 status_or_phase (base) : bits 0..2 CmdStatus | bits 3..6 CmdResult | bit 7 perdue
+TPDO1_CMD_STATUS_MASK = 0x07
+TPDO1_CMD_RESULT_SHIFT = 3
+TPDO1_CMD_RESULT_MASK = 0x0F
+TPDO1_LOST_BIT = 1 << 7  # machine perdue, plus de rapport
 
 INNOMAKER_BACKENDS = ["candle", "gs_usb", "socketcan"]
 BITRATES = [125000, 250000, 500000, 1000000]
@@ -75,7 +79,7 @@ class CobIdBase(IntEnum):
     TPDO1 = 0x180
     RPDO1 = 0x200
     TPDO2 = 0x280
-    # 0x300 (RPDO2) libre : le régime arrive de l'ECU en J1939 EEC1
+    START = 0x300  # base -> PC : progression du démarrage (créneau RPDO2 libre)
     TPDO3 = 0x380
     RPDO3 = 0x400
     TPDO4 = 0x480
@@ -115,21 +119,80 @@ class MachineState(IntEnum):
     STOP_FAILED = 5
 
 
-class CmdStatus(IntEnum):
+class CmdStatus(IntEnum):  # lora-comm node.h
     NONE = 0
     AWAITING_ACK = 1
-    ACKED = 2
-    NO_ACK = 3
+    ACKED = 2  # acceptée
+    REFUSED = 3  # acquittée mais pas exécutée : CmdResult dit pourquoi
+    NO_ACK = 4
+
+
+class CmdResult(IntEnum):  # lora-comm protocol.h
+    OK = 0  # acceptée, ou déjà faite
+    ENGINE_TURNING = 1  # START refusé : moteur en rotation, relais non touchés
+
+
+CMD_RESULT_LABELS: dict[int, str] = {
+    CmdResult.OK: "OK",
+    CmdResult.ENGINE_TURNING: "MOTEUR EN ROTATION",
+}
+
+
+def fmt_cmd_status(status: CmdStatus, result: int) -> str:
+    """CMD pour l'affichage : REFUSED porte sa raison."""
+    if status == CmdStatus.REFUSED:
+        return f"REFUSED ({CMD_RESULT_LABELS.get(result, f'raison {result}')})"
+    return status.name
 
 
 class StartPhase(IntEnum):  # lora-comm protocol.h
     NONE = 0  # pas en démarrage
-    CHECK = 1  # contact mis, attente RPM 0 connu avant de démarrer
+    CHECK = 1  # contact mis, attente de la 1re lecture J1939 : doit être 0
     HORN = 2
     CRANK = 3  # démarreur, jusqu'à crank_rpm ou start_attempt_ms
     CRANK_HOLD = 4  # crank_rpm atteint, démarreur maintenu crank_hold_ms
     SETTLE = 5  # retour au contact, puis vérification du régime
     PAUSE = 6  # tentative échouée, contact coupé avant la suivante
+
+
+START_PHASE_LABELS: dict[int, str] = {
+    StartPhase.NONE: "--",
+    StartPhase.CHECK: "VÉRIF. J1939",
+    StartPhase.HORN: "KLAXON",
+    StartPhase.CRANK: "LANCEMENT",
+    StartPhase.CRANK_HOLD: "MAINTIEN DÉMARREUR",
+    StartPhase.SETTLE: "STABILISATION",
+    StartPhase.PAUSE: "PAUSE",
+}
+
+
+class StartFail(IntEnum):  # lora-comm protocol.h : pourquoi le dernier essai a échoué
+    NONE = 0
+    NO_J1939 = 1  # CHECK : aucune lecture J1939 dans start_check_ms
+    ENGINE_TURNING = 2  # CHECK : première lecture différente de 0
+    TURNED_IN_HORN = 3  # HORN : moteur tourné pendant l'avertissement
+    NO_CATCH = 4  # CRANK : crank_rpm jamais atteint dans start_attempt_ms
+    NOT_RUNNING = 5  # SETTLE : sous running_rpm une fois stabilisé
+    J1939_LOST = 6  # toute phase : J1939 perdu après avoir été lu
+
+
+START_FAIL_LABELS: dict[int, str] = {
+    StartFail.NONE: "--",
+    StartFail.NO_J1939: "pas de J1939 (ECU muet contact mis)",
+    StartFail.ENGINE_TURNING: "moteur déjà en rotation avant lancement",
+    StartFail.TURNED_IN_HORN: "moteur tourné pendant le klaxon",
+    StartFail.NO_CATCH: "moteur n'a pas pris (crank_rpm non atteint)",
+    StartFail.NOT_RUNNING: "moteur retombé après lancement (sous running_rpm)",
+    StartFail.J1939_LOST: "J1939 perdu pendant l'essai",
+}
+
+
+def fmt_start_phase(phase: int) -> str:
+    return START_PHASE_LABELS.get(phase, f"PHASE {phase}")
+
+
+def fmt_start_fail(fail: int) -> str:
+    return START_FAIL_LABELS.get(fail, f"raison {fail}")
 
 
 class LoraPayloadKind(IntEnum):
@@ -151,12 +214,13 @@ class CmdPayload:
 class MachineStatePayload:
     machine_id: int
     state: MachineState
-    status_or_phase: int
+    status_or_phase: int  # CmdStatus (base), bits CmdResult / perdue retirés
     outputs: int
     rpm: int
     rssi_dbm: int
     snr_db: int
     lost: bool = False
+    cmd_result: int = CmdResult.OK  # pourquoi la dernière commande a été REFUSED
 
     @property
     def key_start(self) -> bool:
@@ -173,6 +237,20 @@ class MachineStatePayload:
     @property
     def warning_light(self) -> bool:
         return bool(self.outputs & OUT_WARNING_LIGHT)
+
+
+@dataclass
+class StartInfoPayload:
+    machine_id: int
+    state: Any  # MachineState (ou int inconnu)
+    phase: int  # StartPhase : en cours (STARTING) ou là où il a fini (START_FAILED)
+    attempt: int  # 1.., 0 hors démarrage
+    max_attempts: int
+    fail: int  # StartFail du dernier essai échoué de ce démarrage
+
+    @property
+    def attempt_text(self) -> str:
+        return f"{self.attempt}/{self.max_attempts}" if self.attempt else "--"
 
 
 @dataclass
@@ -258,11 +336,34 @@ class EmcyLogPayload:
         return "BASE" if self.source_node_id == 0 else f"Mesh#{self.source_node_id}"
 
     @property
+    def detail_text(self) -> str:
+        """Le détail décodé quand le code en définit un, sinon ""."""
+        return describe_err_detail(self.error_code, self.detail_lo)
+
+    @property
+    def full_description(self) -> str:
+        d = self.detail_text
+        return f"{self.decoded.description} : {d}" if d else self.decoded.description
+
+    @property
     def rtc_str(self) -> str:
         if self.rtc_epoch == 0:
             return "-- (sans RTC)"
         dt = datetime.datetime.fromtimestamp(self.rtc_epoch, tz=datetime.timezone.utc)
         return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def describe_err_detail(error_code: int, detail: int) -> str:
+    """Détail des codes qui en portent un (echolink_error_code_protocol.h)."""
+    mod, reason = (error_code >> 12) & 0x0F, error_code & 0xFF
+    if mod == ErrModule.ENGINE:
+        if reason == 0x02:  # START_MAX_ROUNDS : StartFail du dernier essai
+            return fmt_start_fail(detail)
+        if reason == 0x05:  # STALLED : 1 = J1939 perdu
+            return "J1939 perdu, moteur coupé" if detail == 1 else "calage (0 RPM)"
+    if mod == ErrModule.MESH and reason == 0x05:  # CMD_REFUSED : CmdResult
+        return CMD_RESULT_LABELS.get(detail, f"raison {detail}")
+    return ""
 
 
 def cob_id(base: CobIdBase, canopen_node_id: int) -> int:
@@ -338,17 +439,29 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
     if base == CobIdBase.TPDO1 and n == 8:
         mid, st_raw, sp, outs, rpm, rssi, snr = struct.unpack("<BBBBHbb", data)
         lost = bool(sp & TPDO1_LOST_BIT)
-        sp &= ~TPDO1_LOST_BIT & 0xFF
+        result = (sp >> TPDO1_CMD_RESULT_SHIFT) & TPDO1_CMD_RESULT_MASK
+        sp &= TPDO1_CMD_STATUS_MASK
         st = _enum(MachineState, st_raw)
-        p = MachineStatePayload(mid, st, sp, outs & OUT_ALL_MASK, rpm, rssi, snr, lost)
+        p = MachineStatePayload(mid, st, sp, outs & OUT_ALL_MASK, rpm, rssi, snr, lost, result)
         st_txt = st.name if isinstance(st, MachineState) else f"ST({st_raw})"
         rpm_txt = "--" if rpm == RPM_UNKNOWN else f"{rpm} RPM"
         cmd_st = _enum(CmdStatus, sp)
-        sp_txt = cmd_st.name if isinstance(cmd_st, CmdStatus) else str(sp)
+        sp_txt = fmt_cmd_status(cmd_st, result) if isinstance(cmd_st, CmdStatus) else str(sp)
         if lost:
             st_txt = f"PERDU, dernier état {st_txt}"
         summary = f"Mesh#{mid} {st_txt} ({sp_txt}) | {rpm_txt} | [{fmt_outputs(outs, active_only=True)}] | {rssi}dBm/{snr:+d}dB"
         return DecodedFrame(now, direction, arb_id, "TPDO1", node_id, data, p, summary)
+
+    if base == CobIdBase.START and n == 8:
+        mid, st_raw, phase, attempt, max_att, fail = struct.unpack("<BBBBBB2x", data)
+        p = StartInfoPayload(mid, _enum(MachineState, st_raw), phase, attempt, max_att, fail)
+        if phase == StartPhase.NONE and attempt == 0:
+            summary = f"Mesh#{mid} pas de démarrage en cours"
+        else:
+            summary = f"Mesh#{mid} essai {p.attempt_text} · {fmt_start_phase(phase)}"
+            if fail != StartFail.NONE:
+                summary += f" | dernier échec : {fmt_start_fail(fail)}"
+        return DecodedFrame(now, direction, arb_id, "START", node_id, data, p, summary)
 
     if base == CobIdBase.TPDO2 and n == 8:
         src, dst, kd, sf_ttl, rssi, snr, pwr, drop = struct.unpack("<BBBBbbbB", data)
@@ -424,7 +537,7 @@ def decode_frame(arb_id: int, data: bytes, direction: str = "RX", ts: Optional[f
         p = EmcyLogPayload(err_code, src_id, detail_lo, rtc_epoch, dec)
         summary = (
             f"EMCY [{dec.severity_name}/{dec.domain_name}] {p.source_label} "
-            f"{dec.module_name}: {dec.description} (0x{err_code:04X}, det=0x{detail_lo:02X})"
+            f"{dec.module_name}: {p.full_description} (0x{err_code:04X}, det=0x{detail_lo:02X})"
         )
         return DecodedFrame(now, direction, arb_id, "EMCY", node_id, data, p, summary)
 

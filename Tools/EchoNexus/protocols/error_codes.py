@@ -23,10 +23,10 @@ class ErrSeverity(IntEnum):
 # Correspondance exacte avec Systems/err_codes.h
 ENGINE_REASONS: dict[int, str] = {
     0x01: "RPM inconnu pendant PHASE_SETTLE (perte CAN/J1939)",
-    0x02: "Échec démarrage : nombre maximal de cycles atteint",
+    0x02: "Échec démarrage : tous les essais ont échoué",  # détail = StartFail
     0x03: "Timeout d'arrêt moteur (moteur encore en rotation)",
     0x04: "Démarrage refusé : moteur déjà en rotation",
-    0x05: "Coupure / calage moteur détecté",
+    0x05: "Moteur coupé par la machine en marche",  # détail : 1 = J1939 perdu, 0 = calage
 }
 
 MESH_REASONS: dict[int, str] = {
@@ -34,6 +34,7 @@ MESH_REASONS: dict[int, str] = {
     0x02: "File TX LoRa saturée (paquet rejeté)",
     0x03: "Erreur CRC ou décodage paquet LoRa",
     0x04: "Table des machines pleine sur la base",
+    0x05: "Commande refusée par la machine (détail = CmdResult)",
 }
 
 RADIO_REASONS: dict[int, str] = {

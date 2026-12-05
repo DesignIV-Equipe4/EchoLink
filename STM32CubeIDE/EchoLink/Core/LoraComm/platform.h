@@ -16,9 +16,9 @@ typedef struct {
   int (*radio_send)(void *ctx, const uint8_t *buf, size_t len);
   uint32_t (*crc32)(void *ctx, const uint8_t *buf, size_t len); // frame check
   // key positions; all non-blocking
-  void (*key_start)(void *ctx);      // starter engaged
-  void (*key_on)(void *ctx);         // starter released, ignition on
-  void (*key_off)(void *ctx);        // ignition off
+  void (*key_start)(void *ctx);      // START relay on, ON relay off
+  void (*key_on)(void *ctx);         // ON relay on, START relay off
+  void (*key_off)(void *ctx);        // both relays off
   uint16_t (*engine_rpm)(void *ctx); // 0 = not turning, RPM_UNKNOWN = stale
   BatteryInfo (*battery)(void *ctx); // non-blocking, last known reading
   void (*horn)(void *ctx, int on);

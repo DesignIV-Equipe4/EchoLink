@@ -116,7 +116,7 @@ class ErrorLogView(QWidget):
             return False
         q = self.txt_search.text().strip().lower()
         if q:
-            hay = f"{self.mgr.node_label(e.source_node_id)} {d.module_name} {d.severity_name} 0x{e.error_code:04x} {d.description}".lower()
+            hay = f"{self.mgr.node_label(e.source_node_id)} {d.module_name} {d.severity_name} 0x{e.error_code:04x} {e.full_description}".lower()
             if q not in hay:
                 return False
         return True
@@ -143,7 +143,7 @@ class ErrorLogView(QWidget):
             d.module_name,
             f"0x{e.error_code:04X}",
             f"0x{e.detail_lo:02X}",
-            d.description,
+            e.full_description,
         ]
         tint = _SEV_TINTS.get(d.severity_id, ROW_TINTS["DEFAULT"])
         for c, txt in enumerate(vals):
@@ -177,5 +177,5 @@ class ErrorLogView(QWidget):
                 d = e.decoded
                 w.writerow([
                     e.rtc_str, self.mgr.node_label(e.source_node_id), d.severity_name, d.domain_name,
-                    d.module_name, f"0x{e.error_code:04X}", f"0x{e.detail_lo:02X}", d.description,
+                    d.module_name, f"0x{e.error_code:04X}", f"0x{e.detail_lo:02X}", e.full_description,
                 ])
