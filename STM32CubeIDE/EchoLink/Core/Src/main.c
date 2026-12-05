@@ -237,6 +237,15 @@ int main(void)
   /* USER CODE BEGIN 2 */
 
   bool was_iwdg_reset = Iwdg_WasResetByWatchdog(true);
+  uint32_t iwdg_pending_before_reset = 0U;
+
+  if(was_iwdg_reset) {
+    printf("[WARN] system recovered from IWDG reset\n");
+    __HAL_RCC_PWR_CLK_ENABLE();
+    HAL_PWR_EnableBkUpAccess();
+    iwdg_pending_before_reset = RTC->BKP1R & IWDG_HEARTBEAT_ALL_TASKS;
+  }
+  
   bool is_base = fw_is_base_station();
   uint32_t local_id = is_base ? BASE_ID : fw_machine_id();
 
@@ -258,10 +267,6 @@ int main(void)
 
   err_log_rtc_fn_t rtc_fn = is_base ? BaseRtc_GetEpoch : NULL;
   ErrLog_Init(is_base, local_id, rtc_fn);
-
-  if(was_iwdg_reset) {
-    printf("[WARN] system recovered from IWDG reset\n");
-  }
 
   // radio init + config
   // TODO: check if we want radio_dev and radio_cfg_dev to be in lora_app?
@@ -314,6 +319,20 @@ int main(void)
 
   if(!CanApp_Start()) {
 	  Error_Handler();
+  }
+
+  if(was_iwdg_reset) {
+    ErrLog_PushLocal(ERR_SYS_IWDG_HEARTBEAT_RESET, 0U, (uint16_t)iwdg_pending_before_reset);
+
+    if(!is_base) {
+      can_emcy_log_t watchdog_event = {
+          .error_code = ERR_SYS_IWDG_HEARTBEAT_RESET,
+          .source_node_id = isow1044_dev.local_node_id,
+          .detail_lo = (uint8_t)iwdg_pending_before_reset,
+          .rtc_epoch = 0U,
+      };
+      (void)CanApp_SendEmcy(&watchdog_event);
+    }
   }
   
   /* USER CODE END RTOS_THREADS */

@@ -20,6 +20,10 @@ iwdg_err_t Iwdg_Init(iwdg_t *dev, uint32_t required_mask) {
         return IWDG_STATUS_ERR_INVALID_PARAM;
     }
 
+    __HAL_RCC_PWR_CLK_ENABLE();
+	HAL_PWR_EnableBkUpAccess();
+	RTC->BKP1R = required_mask;
+
     dev->required_heartbeats = required_mask;
     dev->received_heartbeats = 0U;
     dev->refresh_count       = 0U;
@@ -118,6 +122,7 @@ iwdg_err_t Iwdg_Heartbeat(iwdg_t *dev, uint32_t task_heartbeat) {
             }
         }
     }
+    RTC->BKP1R = dev->required_heartbeats & ~dev->received_heartbeats; // store pending tasks in backup register
     taskEXIT_CRITICAL();
 
     return status;
