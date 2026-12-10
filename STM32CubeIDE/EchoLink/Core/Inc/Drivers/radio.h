@@ -136,5 +136,8 @@ int8_t Radio_GetRssiInstant(radio_t *dev);
 void Radio_OnDio1Irq(radio_t *dev);
 radio_error_t Radio_IrqProcess(radio_t *dev);
 
+// instance and its LoRa config defined in main.c
+extern radio_t radio_dev;
+extern const radio_lora_config_t radio_cfg_dev;
 
 #endif /* INC_DRIVERS_RADIO_H */

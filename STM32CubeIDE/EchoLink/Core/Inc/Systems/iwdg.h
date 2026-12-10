@@ -54,5 +54,7 @@ iwdg_err_t Iwdg_GetPendingTasks(const iwdg_t *dev, uint32_t *pending_mask);
 
 bool Iwdg_WasResetByWatchdog(bool clear_flags);
 
+// instance defined in main.c
+extern iwdg_t iwdg_dev;
 
 #endif /* INC_SYSTEMS_IWDG_H_ */

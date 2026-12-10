@@ -25,16 +25,12 @@
 #include "task.h"
 
 extern RNG_HandleTypeDef hrng;
-// radio instance and its config live in main.c (USER CODE PV)
-extern radio_t radio_dev;
-extern const radio_lora_config_t radio_cfg_dev;
-extern iwdg_t iwdg_dev;
 
 #define LOOP_PERIOD_MS 10U
-#define TELEMETRY_PERIOD_MS 30000U
+#define LORA_REPORT_PERIOD_MS 30000U
 #define TEST_REMOTE_START_DELAY_MS 30000U
 // base: machine silent this long = lost (3 missed reports + margin)
-#define MACHINE_LOST_MS (3U * TELEMETRY_PERIOD_MS + 5000U)
+#define MACHINE_LOST_MS (3U * LORA_REPORT_PERIOD_MS + 5000U)
 
 #define STARTER_PORT PWR_IO4_GPIO_Port
 #define STARTER_PIN PWR_IO4_Pin
@@ -56,7 +52,7 @@ _Static_assert(START_ATTEMPT_PAUSE_MS > ENGINE_RPM_STALE_MS,
 static const node_config_t node_cfg = {
     .default_ttl = 8,
     .forward_jitter_ms = 500,
-    .telemetry_period_ms = TELEMETRY_PERIOD_MS,
+    .telemetry_period_ms = LORA_REPORT_PERIOD_MS,
     .ack_timeout_ms = 5000,
     .running_rpm = 450,
     .horn_ms = 5000,         // one blast before each crank
@@ -71,26 +67,31 @@ static const node_config_t node_cfg = {
 };
 
 static node_t node; // large = off the stack
-static int is_base; // role strap, read once in LoraApp_Init
+static bool is_base; // role strap, given to LoraApp_Init
 
 //
 // task + queue
 //
 
-// not payload_kind_t: for errors in LoraCmd
+// not payload_kind_t: for errors in lora_cmd_t
 #define CMD_SET_ERROR 0xFFU
 #define CMD_CLEAR_ERROR 0xFEU
 
 typedef struct {
-  uint32_t machine_id;
   uint8_t kind; // PAYLOAD_START, PAYLOAD_STOP, CMD_SET_ERROR, CMD_CLEAR_ERROR
-  uint16_t err_code;   // SET: err_code_t, CLEAR: err_module_t
-  uint16_t err_detail; // SET only
-} LoraCmd;
+  union {
+    uint32_t machine_id; // PAYLOAD_START / PAYLOAD_STOP
+    struct {
+      uint16_t code; // err_code_t
+      uint16_t detail;
+    } error;         // CMD_SET_ERROR
+    uint16_t module; // CMD_CLEAR_ERROR: err_module_t
+  } arg;
+} lora_cmd_t;
 
 #define CMD_QUEUE_LEN 4U
 static StaticQueue_t cmd_queue_cb;
-static uint8_t cmd_queue_mem[CMD_QUEUE_LEN * sizeof(LoraCmd)];
+static uint8_t cmd_queue_mem[CMD_QUEUE_LEN * sizeof(lora_cmd_t)];
 static osMessageQueueId_t cmd_queue;
 
 static StaticTask_t lora_task_cb;
@@ -143,14 +144,7 @@ static void log_frame(const uint8_t *buf, size_t len) {
 static int8_t link_rssi[CAN_TABLE_SIZE];
 static int8_t link_snr[CAN_TABLE_SIZE];
 
-// 0 = base, 1..16 = paired, 0xFF = not in the table
-static uint8_t local_id_of(uint32_t id) {
-  if (id == BASE_ID) {
-    return 0U;
-  }
-  uint8_t local = MachineTable_GetLocalId(id);
-  return local != 0U ? local : 0xFFU;
-}
+_Static_assert(BASE_ID == 0, "MachineTable_GetCanId maps node id 0 to the base");
 
 static uint8_t clamp_u8(uint32_t v) { return v > 0xFFU ? 0xFFU : (uint8_t)v; }
 
@@ -184,8 +178,8 @@ static void send_lora_debug(const packet_t *p, const uint8_t *frame, size_t len,
                             int tx, int8_t rssi, int8_t snr) {
   send_lora_raw(frame, len);
   can_tpdo2_lora_debug_t f = {
-      .src_id = local_id_of(p->header.source),
-      .dst_id = local_id_of(p->header.dest),
+      .src_id = MachineTable_GetCanId(p->header.source),
+      .dst_id = MachineTable_GetCanId(p->header.dest),
       .pkt_kind_dir = (uint8_t)(((uint8_t)p->payload.kind & 0x7FU) |
                                 (tx ? CAN_LORA_DIR_TX_BIT : 0U)),
       .sf_ttl = CAN_PACK_SF_TTL(radio_cfg_dev.sf, p->header.ttl),
@@ -591,13 +585,13 @@ static void lora_task(void *argument) {
 
   for (;;) {
     // wakes on command, or ticks LOOP_PERIOD_MS
-    LoraCmd cmd;
+    lora_cmd_t cmd;
     if (osMessageQueueGet(cmd_queue, &cmd, NULL, LOOP_PERIOD_MS) == osOK) {
       if (cmd.kind == CMD_SET_ERROR) {
-        node_set_error(&node, cmd.err_code, cmd.err_detail);
+        node_set_error(&node, cmd.arg.error.code, cmd.arg.error.detail);
       } else if (cmd.kind == CMD_CLEAR_ERROR) {
         if (node.last_error != ERR_NONE &&
-            ERR_GET_MOD(node.last_error) == cmd.err_code) {
+            ERR_GET_MOD(node.last_error) == cmd.arg.module) {
           node_set_error(&node, ERR_NONE, 0);
         }
       } else {
@@ -608,7 +602,7 @@ static void lora_task(void *argument) {
             osDelay(LOOP_PERIOD_MS);
           }
         }
-        node_send_command(&node, cmd.machine_id, (payload_kind_t)cmd.kind);
+        node_send_command(&node, cmd.arg.machine_id, (payload_kind_t)cmd.kind);
       }
     }
     // right now: EXTI2 flags IRQ, then handled here
@@ -628,24 +622,29 @@ static void lora_task(void *argument) {
   }
 }
 
-int LoraApp_Init(void) {
-  is_base = fw_is_base_station();
+bool LoraApp_Init(bool is_base_p) {
+  is_base = is_base_p;
   return Radio_Init(&radio_dev, &radio_events) == RADIO_OK &&
          Radio_ConfigureLora(&radio_dev, &radio_cfg_dev) == RADIO_OK;
 }
 
-// launch custom freertos lora task
 // base, from canTask: RPDO1 local id -> paired machine, queued for loraTask
-static void on_can_command(const can_rpdo1_cmd_t *cmd) {
-  uint32_t machine_id = MachineTable_GetMachineId(cmd->target_id);
+static void on_can_command(const can_app_frame_t *frame) {
+  if (frame->dlc != sizeof(can_rpdo1_cmd_t)) {
+    return;
+  }
+  can_rpdo1_cmd_t cmd;
+  memcpy(&cmd, frame->data, sizeof(cmd));
+
+  uint32_t machine_id = MachineTable_GetMachineId(cmd.target_id);
   if (machine_id == 0U) {
     printf("[CAN] cmd=%u to #%u ignored: not paired\r\n",
-           (unsigned int)cmd->cmd, (unsigned int)cmd->target_id);
+           (unsigned int)cmd.cmd, (unsigned int)cmd.target_id);
     return;
   }
 
   uint8_t kind;
-  switch (cmd->cmd) {
+  switch (cmd.cmd) {
   case CAN_CMD_START:
     kind = PAYLOAD_START;
     break;
@@ -655,18 +654,19 @@ static void on_can_command(const can_rpdo1_cmd_t *cmd) {
   default:
     // IO_SET has no LoRa payload yet
     printf("[CAN] cmd=%u to #%u ignored: not sent over LoRa\r\n",
-           (unsigned int)cmd->cmd, (unsigned int)cmd->target_id);
+           (unsigned int)cmd.cmd, (unsigned int)cmd.target_id);
     return;
   }
 
-  int queued = LoraApp_Command(machine_id, kind);
+  bool queued = LoraApp_Command(machine_id, kind);
   printf("[CAN] %s -> #%u (id %lu)%s\r\n",
          kind == PAYLOAD_START ? "START" : "STOP",
-         (unsigned int)cmd->target_id, (unsigned long)machine_id,
+         (unsigned int)cmd.target_id, (unsigned long)machine_id,
          queued ? "" : " dropped: command queue full");
 }
 
-void LoraApp_Start(void) {
+// launch custom freertos lora task
+bool LoraApp_Start(void) {
   const osMessageQueueAttr_t q_attr = {
       .name = "loraCmd",
       .cb_mem = &cmd_queue_cb,
@@ -674,7 +674,7 @@ void LoraApp_Start(void) {
       .mq_mem = cmd_queue_mem,
       .mq_size = sizeof(cmd_queue_mem),
   };
-  cmd_queue = osMessageQueueNew(CMD_QUEUE_LEN, sizeof(LoraCmd), &q_attr);
+  cmd_queue = osMessageQueueNew(CMD_QUEUE_LEN, sizeof(lora_cmd_t), &q_attr);
 
   const osThreadAttr_t t_attr = {
       .name = "loraTask",
@@ -685,34 +685,40 @@ void LoraApp_Start(void) {
       .priority = osPriorityNormal,
   };
   if (cmd_queue == NULL || osThreadNew(lora_task, NULL, &t_attr) == NULL) {
-    Error_Handler();
+    return false;
   }
 
-  if (!fw_is_base_station()) {
+  if (!is_base) {
     ErrLog_RegisterSink(forward_error);
     // engine speed from the ECU (before CanApp_Start)
     (void)CanApp_RegisterRxHandler(true, (uint32_t)J1939_PGN_EEC1 << 8U,
                                    J1939_ID_PGN_MASK, on_can_eec1);
   } else {
     // EchoNexus START / STOP -> LoRa, state -> EchoNexus (before CanApp_Start)
-    CanApp_RegisterRpdo1Cb(on_can_command);
+    (void)CanApp_RegisterPdoRx(CANOPEN_RPDO1_BASE, on_can_command);
     CanApp_RegisterTelemetryCb(on_can_telemetry);
-    (void)CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_RPDO4_BASE),
-                                   0x7FFU, on_can_rtc_set);
+    (void)CanApp_RegisterPdoRx(CANOPEN_RPDO4_BASE, on_can_rtc_set);
   }
+  return true;
 }
 
-int LoraApp_Command(uint32_t machine_id, uint8_t kind) {
-  LoraCmd cmd = {.machine_id = machine_id, .kind = kind};
-  return osMessageQueuePut(cmd_queue, &cmd, 0, 0) == osOK;
+// non-blocking: false if the queue is full
+static bool queue_cmd(const lora_cmd_t *cmd) {
+  return osMessageQueuePut(cmd_queue, cmd, 0, 0) == osOK;
 }
 
-int LoraApp_SetError(err_code_t code, uint16_t detail) {
-  LoraCmd cmd = {.kind = CMD_SET_ERROR, .err_code = code, .err_detail = detail};
-  return osMessageQueuePut(cmd_queue, &cmd, 0, 0) == osOK;
+bool LoraApp_Command(uint32_t machine_id, uint8_t kind) {
+  lora_cmd_t cmd = {.kind = kind, .arg.machine_id = machine_id};
+  return queue_cmd(&cmd);
 }
 
-int LoraApp_ClearError(err_module_t module) {
-  LoraCmd cmd = {.kind = CMD_CLEAR_ERROR, .err_code = (uint16_t)module};
-  return osMessageQueuePut(cmd_queue, &cmd, 0, 0) == osOK;
+bool LoraApp_SetError(err_code_t code, uint16_t detail) {
+  lora_cmd_t cmd = {.kind = CMD_SET_ERROR,
+                    .arg.error = {.code = (uint16_t)code, .detail = detail}};
+  return queue_cmd(&cmd);
+}
+
+bool LoraApp_ClearError(err_module_t module) {
+  lora_cmd_t cmd = {.kind = CMD_CLEAR_ERROR, .arg.module = (uint16_t)module};
+  return queue_cmd(&cmd);
 }

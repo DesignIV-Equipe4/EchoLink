@@ -17,8 +17,6 @@ static uint64_t bms_task_stack[256]; // 2 KB, uint64_t for 8-byte alignment
 // written by bmsTask, read by loraTask
 static battery_info_t battery = {.soc = BATTERY_SOC_UNKNOWN};
 
-extern iwdg_t iwdg_dev;
-
 
 static void set_battery(battery_info_t b) {
   taskENTER_CRITICAL();

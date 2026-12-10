@@ -20,6 +20,9 @@ uint32_t MachineTable_GetMachineId(uint8_t local_id);
 // 0 if machine_id is not paired
 uint8_t MachineTable_GetLocalId(uint32_t machine_id);
 
+// LoRa node id -> CAN-side id: 0 = base (node id 0), 1..16 = paired, 0xFF = not in the table
+uint8_t MachineTable_GetCanId(uint32_t node_id);
+
 // pairs local_id with machine_id (0 = delete), removing machine_id from any other slot
 // *moved_from: that other slot's local id, 0 if none (may be NULL)
 echolink_can_tbl_status_t MachineTable_Set(uint8_t local_id, uint32_t machine_id, uint8_t *moved_from);

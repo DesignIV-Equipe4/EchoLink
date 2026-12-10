@@ -60,7 +60,6 @@ extern CAN_HandleTypeDef hcan1;
 extern TIM_HandleTypeDef htim6;
 
 /* USER CODE BEGIN EV */
-extern radio_t radio_dev;
 /* USER CODE END EV */
 
 /******************************************************************************/

@@ -48,4 +48,7 @@ isow1044_error_t ISOW1044_SendFrame(isow1044_t *dev, uint32_t id, bool extended,
 // Callback
 bool ISOW1044_ReceiveFrame(CAN_HandleTypeDef *hcan, CAN_RxHeaderTypeDef *rx_header, uint8_t *rx_data);
 
+// instance defined in main.c
+extern isow1044_t isow1044_dev;
+
 #endif /* INC_DRIVERS_ISOW1044_H_ */

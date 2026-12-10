@@ -15,8 +15,7 @@
 #define CAN_FLAG_RX             (1U << 0U)
 #define CAN_FLAG_TX             (1U << 1U)
 
-extern isow1044_t isow1044_dev;
-extern iwdg_t iwdg_dev;
+#define CAN_STD_ID_MASK         0x7FFU
 
 
 typedef struct {
@@ -42,7 +41,6 @@ static osThreadId_t       can_task_handle = NULL;
 static osMessageQueueId_t can_rx_queue    = NULL;
 static osMessageQueueId_t can_tx_queue    = NULL;
 
-static can_app_rpdo1_cb_t     rpdo1_cb     = NULL;
 static can_app_telemetry_cb_t telemetry_cb = NULL;
 
 // false: no transceiver / bus, CAN stays off and sends fail
@@ -94,18 +92,9 @@ static void CanApp_ErrorLogSink(const err_log_entry_t *entry) {
         return;
     }
 
-    // 32-bit LoRa id -> local id 1..16 (0 = base, 0xFF = not in the table)
-    uint8_t source = 0U;
-    if(entry->source_node_id != 0U) {
-        source = MachineTable_GetLocalId(entry->source_node_id);
-        if(source == 0U) {
-            source = 0xFFU;
-        }
-    }
-
     can_emcy_log_t emcy = {
         .error_code     = entry->code,
-        .source_node_id = source,
+        .source_node_id = MachineTable_GetCanId(entry->source_node_id),
         .detail_lo      = (uint8_t)(entry->detail & 0xFFU),
         .rtc_epoch      = entry->rtc_epoch,
     };
@@ -146,12 +135,8 @@ bool CanApp_RegisterRxHandler(bool extended, uint32_t match, uint32_t mask, can_
     return true;
 }
 
-static void CanApp_HandleRpdo1(const can_app_frame_t *frame) {
-    if((rpdo1_cb != NULL) && (frame->dlc == sizeof(can_rpdo1_cmd_t))) {
-        can_rpdo1_cmd_t cmd;
-        memcpy(&cmd, frame->data, sizeof(cmd));
-        rpdo1_cb(&cmd);
-    }
+bool CanApp_RegisterPdoRx(uint32_t base_cob_id, can_app_rx_handler_t handler) {
+    return CanApp_RegisterRxHandler(false, CanApp_NodeCobId(base_cob_id), CAN_STD_ID_MASK, handler);
 }
 
 // EchoNexus opens its port with HELLO and closes it again without HELLO_ACK
@@ -262,20 +247,12 @@ bool CanApp_Start(void) {
         return false;
     }
     // base and machine both answer, so EchoNexus can connect to either
-    if(!CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_HELLO_BASE), 0x7FFU, CanApp_HandleHello)) {
+    if(!CanApp_RegisterPdoRx(CANOPEN_HELLO_BASE, CanApp_HandleHello)) {
         return false;
     }
     can_task_handle = osThreadNew(CanApp_Task, NULL, &can_task_attr);
 
     return (can_task_handle != NULL);
-}
-
-// route added on the first registration only
-void CanApp_RegisterRpdo1Cb(can_app_rpdo1_cb_t cb) {
-    if(rpdo1_cb == NULL) {
-        (void)CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_RPDO1_BASE), 0x7FFU, CanApp_HandleRpdo1);
-    }
-    rpdo1_cb = cb;
 }
 
 void CanApp_RegisterTelemetryCb(can_app_telemetry_cb_t cb) {

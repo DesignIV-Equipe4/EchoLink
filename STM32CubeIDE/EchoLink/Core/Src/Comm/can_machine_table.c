@@ -72,6 +72,5 @@ static void handle_cmd(const can_app_frame_t *frame) {
 }
 
 bool CanMachineTable_Init(void) {
-  return CanApp_RegisterRxHandler(false, CanApp_NodeCobId(CANOPEN_RPDO3_BASE),
-                                  0x7FFU, handle_cmd);
+  return CanApp_RegisterPdoRx(CANOPEN_RPDO3_BASE, handle_cmd);
 }

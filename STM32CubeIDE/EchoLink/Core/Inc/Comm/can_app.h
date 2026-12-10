@@ -21,7 +21,6 @@ typedef struct {
 // called from canTask, never from the ISR
 typedef void (*can_app_rx_handler_t)(const can_app_frame_t *frame);
 
-typedef void (*can_app_rpdo1_cb_t)(const can_rpdo1_cmd_t *cmd);
 typedef void (*can_app_telemetry_cb_t)(void);
 
 
@@ -37,9 +36,9 @@ bool CanApp_IsReady(void);
 // each frame to every matching handler
 // NOTE: call before CanApp_Start; false when all slots are used
 bool CanApp_RegisterRxHandler(bool extended, uint32_t match, uint32_t mask, can_app_rx_handler_t handler);
+// CANopen frame for this node: base_cob_id + local node id, exact match
+bool CanApp_RegisterPdoRx(uint32_t base_cob_id, can_app_rx_handler_t handler);
 
-// CANopen frame for this node: base_cob_id + local node id
-void CanApp_RegisterRpdo1Cb(can_app_rpdo1_cb_t cb);
 void CanApp_RegisterTelemetryCb(can_app_telemetry_cb_t cb);
 
 // queued, sent by canTask; false if the TX queue is full

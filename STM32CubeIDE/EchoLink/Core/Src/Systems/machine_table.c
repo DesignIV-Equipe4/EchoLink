@@ -103,6 +103,14 @@ uint8_t MachineTable_GetLocalId(uint32_t machine_id) {
     return 0U;
 }
 
+uint8_t MachineTable_GetCanId(uint32_t node_id) {
+    if(node_id == 0U) {
+        return 0U;
+    }
+    uint8_t local = MachineTable_GetLocalId(node_id);
+    return (local != 0U) ? local : 0xFFU;
+}
+
 echolink_can_tbl_status_t MachineTable_Set(uint8_t local_id, uint32_t machine_id, uint8_t *moved_from) {
     if(moved_from != NULL) {
         *moved_from = 0U;

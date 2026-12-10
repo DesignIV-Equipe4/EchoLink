@@ -258,9 +258,6 @@ int main(void)
       printf("[INFO] starting as base (id: %lu)\n", (unsigned long)local_id);
       BaseRtc_Init();
       MachineTable_Init(); // before LoRa / CAN tasks read it
-      if(!CanMachineTable_Init()) {
-        Error_Handler();
-      }
   } else {
       printf("[INFO] starting as machine (id: %lu)\n", (unsigned long)local_id);
   }
@@ -270,7 +267,7 @@ int main(void)
 
   // radio init + config
   // TODO: check if we want radio_dev and radio_cfg_dev to be in lora_app?
-  if(!LoraApp_Init()) {
+  if(!LoraApp_Init(is_base)) {
     Error_Handler();
   }
 
@@ -308,13 +305,20 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
-  LoraApp_Start();
+  if(!LoraApp_Start()) {
+    Error_Handler();
+  }
 
   if (!is_base) {
 	if(BMS_Init(&bms_dev) != BMS_OK) {
 		Error_Handler();
 	}
     BmsMonitor_Start(&bms_dev); // only machines have a BMS
+  }
+
+  // CAN services register their RX handlers before CanApp_Start
+  if(is_base && !CanMachineTable_Init()) {
+    Error_Handler();
   }
 
   if(!CanApp_Start()) {
