@@ -4,16 +4,16 @@
 
 #include "utils.h"
 
-static uint32_t now(Node *n) { return n->pf.now_ms(n->pf.ctx); }
-static uint16_t rpm(Node *n) { return n->pf.engine_rpm(n->pf.ctx); }
-static uint32_t elapsed(Node *n, uint32_t since) { return now(n) - since; }
+static uint32_t now(node_t *n) { return n->pf.now_ms(n->pf.ctx); }
+static uint16_t rpm(node_t *n) { return n->pf.engine_rpm(n->pf.ctx); }
+static uint32_t elapsed(node_t *n, uint32_t since) { return now(n) - since; }
 
-static int is_engine_turning(Node *n) {
+static int is_engine_turning(node_t *n) {
   uint16_t r = rpm(n);
   return r != RPM_UNKNOWN && r > 0;
 }
 
-static uint32_t new_packet_id(Node *n) {
+static uint32_t new_packet_id(node_t *n) {
   // NOTE: 0 is reserved for "unsolicited" (ack_id) in reports
   if (++n->next_packet_id == 0) {
     n->next_packet_id = 1;
@@ -22,13 +22,13 @@ static uint32_t new_packet_id(Node *n) {
 }
 
 // returns 1 if already seen, otherwise remembers it and returns 0
-static int seen_check_add(Node *n, uint32_t source, uint32_t id) {
+static int seen_check_add(node_t *n, uint32_t source, uint32_t id) {
   for (size_t i = 0; i < n->seen_count; i++) {
     if (n->seen[i].source == source && n->seen[i].id == id) {
       return 1;
     }
   }
-  n->seen[n->seen_next] = (SeenEntry){source, id};
+  n->seen[n->seen_next] = (seen_entry_t){source, id};
   n->seen_next = (n->seen_next + 1) % LORA_SEEN_SIZE;
   if (n->seen_count < LORA_SEEN_SIZE) {
     n->seen_count++;
@@ -36,9 +36,9 @@ static int seen_check_add(Node *n, uint32_t source, uint32_t id) {
   return 0;
 }
 
-static int tx_enqueue(Node *n, const Packet *p, uint32_t delay_ms) {
+static int tx_enqueue(node_t *n, const packet_t *p, uint32_t delay_ms) {
   for (size_t i = 0; i < LORA_TX_SIZE; i++) {
-    TxSlot *s = &n->tx[i];
+    tx_slot_t *s = &n->tx[i];
     if (s->used) {
       continue;
     }
@@ -58,10 +58,10 @@ static int tx_enqueue(Node *n, const Packet *p, uint32_t delay_ms) {
 }
 
 // send all used and ready tx slots
-static void tx_flush(Node *n) {
+static void tx_flush(node_t *n) {
   uint32_t t = now(n);
   for (size_t i = 0; i < LORA_TX_SIZE; i++) {
-    TxSlot *s = &n->tx[i];
+    tx_slot_t *s = &n->tx[i];
     if (!s->used || (int32_t)(t - s->send_at) < 0) {
       continue;
     }
@@ -74,9 +74,9 @@ static void tx_flush(Node *n) {
 }
 
 // returns the packet id, 0 if the tx queue is full
-static uint32_t send_packet(Node *n, uint32_t dest, PayloadKind kind,
-                            PayloadValue value) {
-  Packet p = {
+static uint32_t send_packet(node_t *n, uint32_t dest, payload_kind_t kind,
+                            payload_value_t value) {
+  packet_t p = {
       .header = {.source = n->my_id,
                  .dest = dest,
                  .id = new_packet_id(n),
@@ -94,11 +94,12 @@ static uint32_t send_packet(Node *n, uint32_t dest, PayloadKind kind,
 // MACHINE
 //
 
-static void send_report_result(Node *n, uint32_t ack_id, CmdResult result) {
+static void send_report_result(node_t *n, uint32_t ack_id,
+                               cmd_result_t result) {
   // START_FAILED keeps where the start ended
   int starting =
       n->state == MACHINE_STARTING || n->state == MACHINE_START_FAILED;
-  PayloadValue v = {
+  payload_value_t v = {
       .report = {.ack_id = ack_id,
                  .result = (uint8_t)result,
                  .state = (uint8_t)n->state,
@@ -114,11 +115,11 @@ static void send_report_result(Node *n, uint32_t ack_id, CmdResult result) {
   n->last_report_ms = now(n);
 }
 
-static void send_report(Node *n, uint32_t ack_id) {
+static void send_report(node_t *n, uint32_t ack_id) {
   send_report_result(n, ack_id, CMD_RESULT_OK);
 }
 
-static void set_beacon(Node *n) {
+static void set_beacon(node_t *n) {
   // cases for beacon (our relays may hold the engine; not STOPPED with the
   // engine turning by hand):
   // - starting, all phases
@@ -131,7 +132,7 @@ static void set_beacon(Node *n) {
   n->pf.beacon(n->pf.ctx, beacon_state);
 }
 
-static void set_state(Node *n, MachineState s, uint32_t ack_id) {
+static void set_state(node_t *n, machine_state_t s, uint32_t ack_id) {
   n->state = s;
   if (s != MACHINE_STARTING && s != MACHINE_START_FAILED) {
     n->phase = PHASE_NONE;
@@ -143,7 +144,7 @@ static void set_state(Node *n, MachineState s, uint32_t ack_id) {
 }
 
 // every phase change is reported
-static void enter_phase(Node *n, StartPhase phase) {
+static void enter_phase(node_t *n, start_phase_t phase) {
   n->phase = phase;
   n->since_ms = now(n);
   send_report(n, 0);
@@ -151,13 +152,13 @@ static void enter_phase(Node *n, StartPhase phase) {
 
 // key on (powers the ECU, J1939 starts); CHECK then waits for its first
 // reading. Caller reports the new attempt
-static void begin_attempt(Node *n) {
+static void begin_attempt(node_t *n) {
   n->rpm_heard = 0;
   n->phase = PHASE_CHECK;
   n->pf.key_on(n->pf.ctx);
 }
 
-static void begin_crank(Node *n) {
+static void begin_crank(node_t *n) {
   n->pf.key_start(n->pf.ctx);
   enter_phase(n, PHASE_CRANK);
 }
@@ -165,7 +166,7 @@ static void begin_crank(Node *n) {
 // horn and key off (starter released, engine stopped), then pause before the
 // next attempt, beacon kept on. After the last one: START_FAILED, beacon off,
 // phase kept where it failed. why is reported until the start ends
-static void attempt_failed(Node *n, StartFail why) {
+static void attempt_failed(node_t *n, start_fail_t why) {
   n->fail = why;
   n->pf.horn(n->pf.ctx, 0);
   n->pf.key_off(n->pf.ctx);
@@ -176,7 +177,7 @@ static void attempt_failed(Node *n, StartFail why) {
   enter_phase(n, PHASE_PAUSE);
 }
 
-static void machine_handle(Node *n, const Packet *p) {
+static void machine_handle(node_t *n, const packet_t *p) {
   uint32_t ack = p->header.id;
 
   switch (p->payload.kind) {
@@ -210,7 +211,7 @@ static void machine_handle(Node *n, const Packet *p) {
   }
 }
 
-static void machine_starting_tick(Node *n, uint16_t r) {
+static void machine_starting_tick(node_t *n, uint16_t r) {
   uint32_t t = elapsed(n, n->since_ms);
 
   if (n->phase == PHASE_PAUSE) {
@@ -289,7 +290,7 @@ static void machine_starting_tick(Node *n, uint16_t r) {
   }
 }
 
-static void machine_tick(Node *n) {
+static void machine_tick(node_t *n) {
   uint16_t r = rpm(n);
 
   // unknown kept in running and starting, 0 rpm otherwise
@@ -336,7 +337,7 @@ static void machine_tick(Node *n) {
 // BASE
 //
 
-static MachineEntry *find_or_add(Node *n, uint32_t id) {
+static machine_entry_t *find_or_add(node_t *n, uint32_t id) {
   for (size_t i = 0; i < n->machine_count; i++) {
     if (n->machines[i].id == id) {
       return &n->machines[i];
@@ -346,21 +347,21 @@ static MachineEntry *find_or_add(Node *n, uint32_t id) {
     n->machines_dropped++;
     return NULL;
   }
-  MachineEntry *e = &n->machines[n->machine_count++];
-  *e = (MachineEntry){.id = id, .battery.soc = BATTERY_SOC_UNKNOWN};
+  machine_entry_t *e = &n->machines[n->machine_count++];
+  *e = (machine_entry_t){.id = id, .battery.soc = BATTERY_SOC_UNKNOWN};
   return e;
 }
 
-static void base_handle(Node *n, const Packet *p) {
+static void base_handle(node_t *n, const packet_t *p) {
   if (p->header.dest != BASE_ID || p->payload.kind != PAYLOAD_REPORT ||
       p->header.source == BASE_ID) {
     return;
   }
-  MachineEntry *e = find_or_add(n, p->header.source);
+  machine_entry_t *e = find_or_add(n, p->header.source);
   if (!e) {
     return;
   }
-  const ReportPayload *r = &p->payload.value.report;
+  const report_payload_t *r = &p->payload.value.report;
   e->state = r->state;
   e->phase = r->phase;
   e->attempt = r->attempt;
@@ -384,9 +385,9 @@ static void base_handle(Node *n, const Packet *p) {
   }
 }
 
-static void base_tick(Node *n) {
+static void base_tick(node_t *n) {
   for (size_t i = 0; i < n->machine_count; i++) {
-    MachineEntry *e = &n->machines[i];
+    machine_entry_t *e = &n->machines[i];
     if (e->cmd == CMD_AWAITING_ACK &&
         elapsed(n, e->cmd_sent_ms) >= n->cfg.ack_timeout_ms) {
       e->cmd = CMD_NO_ACK;
@@ -398,7 +399,8 @@ static void base_tick(Node *n) {
 // PUBLIC
 //
 
-int node_init(Node *n, NodeRole role, const NodeConfig *cfg, Platform pf) {
+int node_init(node_t *n, node_role_t role, const node_config_t *cfg,
+              platform_t pf) {
   memset(n, 0, sizeof(*n));
   n->role = role;
   n->cfg = *cfg;
@@ -425,8 +427,8 @@ int node_init(Node *n, NodeRole role, const NodeConfig *cfg, Platform pf) {
   return 1;
 }
 
-void node_on_receive(Node *n, const uint8_t *buf, size_t len) {
-  Packet p;
+void node_on_receive(node_t *n, const uint8_t *buf, size_t len) {
+  packet_t p;
   uint32_t crc;
   size_t off = len - PACKET_CRC_SIZE;
   int should_drop = len < PACKET_CRC_SIZE ||
@@ -458,7 +460,7 @@ void node_on_receive(Node *n, const uint8_t *buf, size_t len) {
   }
 }
 
-void node_tick(Node *n) {
+void node_tick(node_t *n) {
   if (n->role == ROLE_BASE) {
     base_tick(n);
   } else {
@@ -467,16 +469,16 @@ void node_tick(Node *n) {
   tx_flush(n);
 }
 
-int node_send_command(Node *n, uint32_t machine_id, PayloadKind kind) {
+int node_send_command(node_t *n, uint32_t machine_id, payload_kind_t kind) {
   if (n->role != ROLE_BASE || machine_id == BASE_ID ||
       (kind != PAYLOAD_START && kind != PAYLOAD_STOP)) {
     return 0;
   }
-  MachineEntry *e = find_or_add(n, machine_id);
+  machine_entry_t *e = find_or_add(n, machine_id);
   if (!e) {
     return 0;
   }
-  uint32_t id = send_packet(n, machine_id, kind, (PayloadValue){0});
+  uint32_t id = send_packet(n, machine_id, kind, (payload_value_t){0});
   if (id == 0) {
     return 0;
   }
@@ -487,7 +489,7 @@ int node_send_command(Node *n, uint32_t machine_id, PayloadKind kind) {
   return 1;
 }
 
-void node_set_error(Node *n, uint16_t code, uint16_t detail) {
+void node_set_error(node_t *n, uint16_t code, uint16_t detail) {
   // only machine sends via a report over lora
   if (n->role != ROLE_MACHINE) {
     return;
@@ -501,7 +503,7 @@ void node_set_error(Node *n, uint16_t code, uint16_t detail) {
   send_report(n, 0);
 }
 
-const MachineEntry *node_find_machine(const Node *n, uint32_t machine_id) {
+const machine_entry_t *node_find_machine(const node_t *n, uint32_t machine_id) {
   for (size_t i = 0; i < n->machine_count; i++) {
     if (n->machines[i].id == machine_id) {
       return &n->machines[i];

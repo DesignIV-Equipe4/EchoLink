@@ -38,7 +38,7 @@ static uint16_t engine_rpm(void *ctx) {
   (void)ctx;
   return fw_engine_rpm();
 }
-static BatteryInfo battery(void *ctx) {
+static battery_info_t battery(void *ctx) {
   (void)ctx;
   return fw_battery();
 }
@@ -56,8 +56,8 @@ static void on_error(void *ctx, uint32_t node_id, uint32_t ack_id,
   fw_on_error(node_id, ack_id, code, detail);
 }
 
-Platform platform_fw(void) {
-  return (Platform){
+platform_t platform_fw(void) {
+  return (platform_t){
       .ctx = NULL,
       .my_id = my_id,
       .now_ms = now_ms,
@@ -75,8 +75,8 @@ Platform platform_fw(void) {
   };
 }
 
-int node_init_fw(Node *node, const NodeConfig *cfg) {
-  NodeRole role = fw_is_base_station() ? ROLE_BASE : ROLE_MACHINE;
+int node_init_fw(node_t *node, const node_config_t *cfg) {
+  node_role_t role = fw_is_base_station() ? ROLE_BASE : ROLE_MACHINE;
   return node_init(node, role, cfg, platform_fw());
 }
 
@@ -96,7 +96,7 @@ void platform_fw_rx_isr(const uint8_t *buf, size_t len) {
   rx_len = len;
 }
 
-void platform_fw_poll(Node *node) {
+void platform_fw_poll(node_t *node) {
   size_t len = rx_len;
   if (len != 0) {
     uint8_t frame[PACKET_MAX_SIZE];

@@ -15,20 +15,20 @@ static StaticTask_t bms_task_cb;
 static uint64_t bms_task_stack[256]; // 2 KB, uint64_t for 8-byte alignment
 
 // written by bmsTask, read by loraTask
-static BatteryInfo battery = {.soc = BATTERY_SOC_UNKNOWN};
+static battery_info_t battery = {.soc = BATTERY_SOC_UNKNOWN};
 
 extern iwdg_t iwdg_dev;
 
 
-static void set_battery(BatteryInfo b) {
+static void set_battery(battery_info_t b) {
   taskENTER_CRITICAL();
   battery = b;
   taskEXIT_CRITICAL();
 }
 
-BatteryInfo BmsMonitor_GetBattery(void) {
+battery_info_t BmsMonitor_GetBattery(void) {
   taskENTER_CRITICAL();
-  BatteryInfo b = battery;
+  battery_info_t b = battery;
   taskEXIT_CRITICAL();
   return b;
 }
@@ -39,8 +39,8 @@ static int32_t to_int_clamped(float value, int32_t min, int32_t max) {
   return v < min ? min : (v > max ? max : v);
 }
 
-static BatteryInfo read_battery(const bms_data_t *d) {
-  return (BatteryInfo){
+static battery_info_t read_battery(const bms_data_t *d) {
+  return (battery_info_t){
       .soc = (uint8_t)to_int_clamped(d->soc_percent, 0, 100),
       .voltage =
           (uint16_t)to_int_clamped(d->cumulative_voltage_v * 10.0f, 0, UINT16_MAX),
@@ -79,7 +79,7 @@ static void bms_task(void *argument) {
     } else if (fails < BMS_MAX_FAILS) {
       fails++;
       if (fails == BMS_MAX_FAILS) {
-        set_battery((BatteryInfo){.soc = BATTERY_SOC_UNKNOWN});
+        set_battery((battery_info_t){.soc = BATTERY_SOC_UNKNOWN});
         code = ERR_FROM_BMS_HW(err);
         detail = 0U;
       }

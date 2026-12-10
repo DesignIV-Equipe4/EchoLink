@@ -36,9 +36,9 @@
 #define CAN_TPDO1_LOST_BIT          (1U << 7U)  // status_or_phase (base): machine lost (> MACHINE_LOST_MS)
 #define CAN_LORA_DIR_TX_BIT         (1U << 7U)  // pkt_kind_dir (TPDO2): 0 = RX, 1 = TX/Forward
 
-// TPDO1 status_or_phase (base): bits 0..2 CmdStatus | bits 3..6 CmdResult | bit 7 lost
-// CmdStatus: 0 NONE, 1 AWAITING_ACK, 2 ACKED, 3 REFUSED, 4 NO_ACK (node.h)
-// CmdResult: why the last command was REFUSED, 0 OK, 1 ENGINE_TURNING (protocol.h)
+// TPDO1 status_or_phase (base): bits 0..2 cmd_status_t | bits 3..6 cmd_result_t | bit 7 lost
+// cmd_status_t: 0 NONE, 1 AWAITING_ACK, 2 ACKED, 3 REFUSED, 4 NO_ACK (node.h)
+// cmd_result_t: why the last command was REFUSED, 0 OK, 1 ENGINE_TURNING (protocol.h)
 #define CAN_TPDO1_CMD_STATUS_MASK   0x07U
 #define CAN_TPDO1_CMD_RESULT_SHIFT  3U
 #define CAN_TPDO1_CMD_RESULT_MASK   0x0FU
@@ -91,8 +91,8 @@ typedef struct __attribute__((packed)) {
 // TPDO1 (8B) : STM32 -> PC (Machine state)
 typedef struct __attribute__((packed)) {
     uint8_t  machine_id;      // Mesh node ID (0..255)
-    uint8_t  state;           // MachineState (protocol.h)
-    uint8_t  status_or_phase; // Base: CAN_PACK_TPDO1_STATUS (CmdStatus, CmdResult, lost) | Machine: StartPhase
+    uint8_t  state;           // machine_state_t (protocol.h)
+    uint8_t  status_or_phase; // Base: CAN_PACK_TPDO1_STATUS (cmd_status_t, cmd_result_t, lost) | Machine: start_phase_t
     uint8_t  outputs;         // Bits 0..3: CAN_OUT_*
     uint16_t rpm;             // RPM_UNKNOWN = 0xFFFF
     int8_t   rssi_dbm;        // Latest LoRa RSSI
@@ -100,28 +100,28 @@ typedef struct __attribute__((packed)) {
 } can_tpdo1_state_t;
 
 // START (8B) : STM32 Base -> PC (Machine start progress, sent with TPDO1 on change)
-// fail, lora-comm StartFail: 0 NONE, 1 NO_J1939, 2 ENGINE_TURNING, 3 TURNED_IN_HORN,
+// fail, lora-comm start_fail_t: 0 NONE, 1 NO_J1939, 2 ENGINE_TURNING, 3 TURNED_IN_HORN,
 // 4 NO_CATCH, 5 NOT_RUNNING, 6 J1939_LOST
 typedef struct __attribute__((packed)) {
     uint8_t  machine_id;      // Local ID (1..16)
-    uint8_t  state;           // MachineState, as TPDO1 (frame self-contained)
-    uint8_t  phase;           // StartPhase: STARTING = current, START_FAILED = where it ended, else NONE
+    uint8_t  state;           // machine_state_t, as TPDO1 (frame self-contained)
+    uint8_t  phase;           // start_phase_t: STARTING = current, START_FAILED = where it ended, else NONE
     uint8_t  attempt;         // Start attempt, 1-based (0 when not starting)
-    uint8_t  max_attempts;    // NodeConfig.start_attempts (same firmware constants as the machine)
-    uint8_t  fail;            // StartFail of the last failed attempt of this start (NONE otherwise)
+    uint8_t  max_attempts;    // node_config_t.start_attempts (same firmware constants as the machine)
+    uint8_t  fail;            // start_fail_t of the last failed attempt of this start (NONE otherwise)
     uint8_t  reserved[2];
 } can_start_info_t;
 
 // TPDO2 (8B) : STM32 -> PC (LoRa packet debug)
 typedef struct __attribute__((packed)) {
-    uint8_t src_id;           // PacketHeader.source (0..255)
-    uint8_t dst_id;           // PacketHeader.dest (0..255)
-    uint8_t pkt_kind_dir;     // Bits 0..6: PayloadKind | Bit 7: 1 = TX, 0 = RX
+    uint8_t src_id;           // packet_header_t.source (0..255)
+    uint8_t dst_id;           // packet_header_t.dest (0..255)
+    uint8_t pkt_kind_dir;     // Bits 0..6: payload_kind_t | Bit 7: 1 = TX, 0 = RX
     uint8_t sf_ttl;           // Bits 0..3: TTL (0..15) | Bits 4..7: SF (5..12)
     int8_t  rssi_dbm;
     int8_t  snr_db;
     int8_t  tx_pwr_dbm;
-    uint8_t tx_dropped;       // Node.tx_dropped
+    uint8_t tx_dropped;       // node_t.tx_dropped
 } can_tpdo2_lora_debug_t;
 
 // LORA_RAW (3..8B) : STM32 Base -> PC (content of the packet its TPDO2 describes)
@@ -136,12 +136,12 @@ typedef struct __attribute__((packed)) {
 
 // TPDO3 (8B) : STM32 Base -> PC (Base station telemetry)
 typedef struct __attribute__((packed)) {
-    uint8_t  local_mesh_id;   // Node.my_id (0 = BASE_ID)
+    uint8_t  local_mesh_id;   // node_t.my_id (0 = BASE_ID)
     uint8_t  bw_sf;           // Bits 0..3: SF (5..12) | Bits 4..7: sx1268_lora_bw_t
     int8_t   tx_pwr_dbm;      // radio.tx_power_dbm
     uint8_t  radio_flags;     // Bits 0..1: radio_state_t | Bit 2: rx_boosted | Bit 3: is_base | Bits 4..7: radio_error_t
     uint8_t  active_machines; // Paired machines heard within MACHINE_LOST_MS
-    uint8_t  tx_dropped;      // Node.tx_dropped
+    uint8_t  tx_dropped;      // node_t.tx_dropped
     uint16_t freq_100khz;     // Frequency in 100 kHz steps
 } can_tpdo3_base_info_t;
 

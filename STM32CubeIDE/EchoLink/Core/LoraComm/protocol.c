@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-size_t packet_encode(const Packet *packet, uint8_t *buffer, size_t capacity) {
+size_t packet_encode(const packet_t *packet, uint8_t *buffer, size_t capacity) {
   size_t offset = 0;
 
   if (capacity < PACKET_MAX_SIZE) {
@@ -45,7 +45,7 @@ size_t packet_encode(const Packet *packet, uint8_t *buffer, size_t capacity) {
   return offset;
 }
 
-int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet) {
+int packet_decode(const uint8_t *buffer, size_t buf_len, packet_t *packet) {
   size_t offset = 0;
   uint8_t kind;
 
@@ -61,14 +61,14 @@ int packet_decode(const uint8_t *buffer, size_t buf_len, Packet *packet) {
   if (!read_u8(buffer, buf_len, &offset, &kind)) {
     return 0;
   }
-  packet->payload.kind = (PayloadKind)kind;
+  packet->payload.kind = (payload_kind_t)kind;
 
   switch (kind) {
   case PAYLOAD_START:
   case PAYLOAD_STOP:
     break;
   case PAYLOAD_REPORT: {
-    ReportPayload *r = &packet->payload.value.report;
+    report_payload_t *r = &packet->payload.value.report;
     uint16_t current;
     if (!read_u32_le(buffer, buf_len, &offset, &r->ack_id) ||
         !read_u8(buffer, buf_len, &offset, &r->result) ||

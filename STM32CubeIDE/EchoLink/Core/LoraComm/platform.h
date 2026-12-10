@@ -16,13 +16,13 @@ typedef struct {
   int (*radio_send)(void *ctx, const uint8_t *buf, size_t len);
   uint32_t (*crc32)(void *ctx, const uint8_t *buf, size_t len); // frame check
   // key positions; all non-blocking
-  void (*key_start)(void *ctx);      // START relay on, ON relay off
-  void (*key_on)(void *ctx);         // ON relay on, START relay off
-  void (*key_off)(void *ctx);        // both relays off
-  uint16_t (*engine_rpm)(void *ctx); // 0 = not turning, RPM_UNKNOWN = stale
-  BatteryInfo (*battery)(void *ctx); // non-blocking, last known reading
+  void (*key_start)(void *ctx);         // START relay on, ON relay off
+  void (*key_on)(void *ctx);            // ON relay on, START relay off
+  void (*key_off)(void *ctx);           // both relays off
+  uint16_t (*engine_rpm)(void *ctx);    // 0 = not turning, RPM_UNKNOWN = stale
+  battery_info_t (*battery)(void *ctx); // non-blocking, last known reading
   void (*horn)(void *ctx, int on);
   void (*beacon)(void *ctx, int on); // rotating light
   void (*on_error)(void *ctx, uint32_t node_id, uint32_t ack_id, uint16_t code,
                    uint16_t detail); // error context, code 0 => cleared
-} Platform;
+} platform_t;

@@ -51,7 +51,7 @@ typedef enum {
 
 // Motor errors / command (lora_app.c, from machine reports)
 #define ERR_ENG_RPM_UNKNOWN_SETTLE  ERR_MAKE(ERR_MOD_ENGINE, ERR_SEV_ERROR, ERR_DOM_HW, 0x01U)
-#define ERR_ENG_START_MAX_ROUNDS    ERR_MAKE(ERR_MOD_ENGINE, ERR_SEV_ERROR, ERR_DOM_HW, 0x02U) // base, detail = StartFail
+#define ERR_ENG_START_MAX_ROUNDS    ERR_MAKE(ERR_MOD_ENGINE, ERR_SEV_ERROR, ERR_DOM_HW, 0x02U) // base, detail = start_fail_t
 #define ERR_ENG_STOP_TIMEOUT        ERR_MAKE(ERR_MOD_ENGINE, ERR_SEV_ERROR, ERR_DOM_HW, 0x03U) // base
 #define ERR_ENG_START_REFUSED_TURN  ERR_MAKE(ERR_MOD_ENGINE, ERR_SEV_WARN,  ERR_DOM_SW, 0x04U) // base, START acked as refused
 #define ERR_ENG_STALLED             ERR_MAKE(ERR_MOD_ENGINE, ERR_SEV_WARN,  ERR_DOM_HW, 0x05U) // base, detail 1 = J1939 lost, 0 = stalled
@@ -64,7 +64,7 @@ typedef enum {
 #define ERR_MESH_TX_QUEUE_FULL      ERR_MAKE(ERR_MOD_MESH,   ERR_SEV_WARN,  ERR_DOM_SW, 0x02U)
 #define ERR_MESH_CRC_OR_DECODE      ERR_MAKE(ERR_MOD_MESH,   ERR_SEV_WARN,  ERR_DOM_SW, 0x03U)
 #define ERR_MESH_TABLE_FULL         ERR_MAKE(ERR_MOD_MESH,   ERR_SEV_ERROR, ERR_DOM_SW, 0x04U)
-#define ERR_MESH_CMD_REFUSED        ERR_MAKE(ERR_MOD_MESH,   ERR_SEV_WARN,  ERR_DOM_SW, 0x05U) // detail = CmdResult
+#define ERR_MESH_CMD_REFUSED        ERR_MAKE(ERR_MOD_MESH,   ERR_SEV_WARN,  ERR_DOM_SW, 0x05U) // detail = cmd_result_t
 
 // Module errors
 #define ERR_FROM_RADIO_HW(r_err)    ERR_MAKE(ERR_MOD_RADIO,  ERR_SEV_ERROR, ERR_DOM_HW, (r_err))

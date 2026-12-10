@@ -53,7 +53,7 @@ _Static_assert(START_ATTEMPT_PAUSE_MS > ENGINE_RPM_STALE_MS,
                "start pause must outlast the J1939 staleness delay");
 
 // starting values, most need measuring on hardware
-static const NodeConfig node_cfg = {
+static const node_config_t node_cfg = {
     .default_ttl = 8,
     .forward_jitter_ms = 500,
     .telemetry_period_ms = TELEMETRY_PERIOD_MS,
@@ -70,14 +70,14 @@ static const NodeConfig node_cfg = {
     .stop_timeout_ms = 15000,
 };
 
-static Node node; // large = off the stack
+static node_t node; // large = off the stack
 static int is_base; // role strap, read once in LoraApp_Init
 
 //
 // task + queue
 //
 
-// not PayloadKind: for errors in LoraCmd
+// not payload_kind_t: for errors in LoraCmd
 #define CMD_SET_ERROR 0xFFU
 #define CMD_CLEAR_ERROR 0xFEU
 
@@ -97,7 +97,7 @@ static StaticTask_t lora_task_cb;
 static uint64_t lora_task_stack[256]; // 2 KB, uint64_t for 8-byte alignment
 
 // 1 if the frame's CRC is good and it decodes
-static int decode_frame(const uint8_t *buf, size_t len, Packet *p) {
+static int decode_frame(const uint8_t *buf, size_t len, packet_t *p) {
   size_t body = len - PACKET_CRC_SIZE;
   size_t off = body;
   uint32_t crc;
@@ -107,7 +107,7 @@ static int decode_frame(const uint8_t *buf, size_t len, Packet *p) {
 
 // DEBUG only: frame as seen on the radio
 static void log_frame(const uint8_t *buf, size_t len) {
-  Packet p;
+  packet_t p;
   if (!decode_frame(buf, len, &p)) {
     printf(" len=%u invalid\r\n", (unsigned int)len);
     return;
@@ -117,7 +117,7 @@ static void log_frame(const uint8_t *buf, size_t len) {
          (unsigned long)p.header.id, (unsigned int)p.header.ttl,
          (unsigned int)p.payload.kind);
   if (p.payload.kind == PAYLOAD_REPORT) {
-    const ReportPayload *r = &p.payload.value.report;
+    const report_payload_t *r = &p.payload.value.report;
     printf(" ack=%lu res=%u state=%u phase=%u try=%u fail=%u rpm=%u"
            " err=0x%04X det=0x%04X",
            (unsigned long)r->ack_id, (unsigned int)r->result,
@@ -180,7 +180,7 @@ static void send_lora_raw(const uint8_t *frame, size_t len) {
 
 // TPDO2: one per LoRa frame from / to a paired machine (loraTask)
 // frame / len: the radio frame p was decoded from
-static void send_lora_debug(const Packet *p, const uint8_t *frame, size_t len,
+static void send_lora_debug(const packet_t *p, const uint8_t *frame, size_t len,
                             int tx, int8_t rssi, int8_t snr) {
   send_lora_raw(frame, len);
   can_tpdo2_lora_debug_t f = {
@@ -247,10 +247,10 @@ static void on_can_telemetry(void) {
       continue;
     }
     // loraTask updates the entry: copy it whole
-    MachineEntry e;
+    machine_entry_t e;
     int found = 0;
     taskENTER_CRITICAL();
-    const MachineEntry *src = node_find_machine(&node, machine_id);
+    const machine_entry_t *src = node_find_machine(&node, machine_id);
     if (src != NULL) {
       e = *src;
       found = 1;
@@ -340,7 +340,7 @@ static void on_rx_done(const uint8_t *payload, uint8_t size, int8_t rssi,
                        int8_t snr) {
   // base: only machines in the table are handled
   // undecodable frames go through, lora-comm drops them
-  Packet p;
+  packet_t p;
   if (is_base && decode_frame(payload, size, &p)) {
     uint8_t local = MachineTable_GetLocalId(p.header.source);
     if (local == 0U) {
@@ -403,7 +403,7 @@ int fw_radio_send(const uint8_t *buf, size_t len) {
   }
   printf("[TX] up=%lu start", (unsigned long)fw_millis());
   log_frame(buf, len);
-  Packet p;
+  packet_t p;
   if (is_base && decode_frame(buf, len, &p)) {
     send_lora_debug(&p, buf, len, 1, 0, 0);
   }
@@ -464,7 +464,7 @@ uint16_t fw_engine_rpm(void) {
                                                             : RPM_UNKNOWN;
 }
 
-BatteryInfo fw_battery(void) { return BmsMonitor_GetBattery(); }
+battery_info_t fw_battery(void) { return BmsMonitor_GetBattery(); }
 
 void fw_horn(int on) {
   HAL_GPIO_WritePin(HORN_PORT, HORN_PIN, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
@@ -485,7 +485,7 @@ void fw_on_error(uint32_t node_id, uint32_t ack_id, uint16_t code,
 // to be run on every tick
 static void check_mesh_errors(void) {
   static uint32_t tx_dropped, machines_dropped;
-  static CmdStatus cmd[LORA_MAX_MACHINES];
+  static cmd_status_t cmd[LORA_MAX_MACHINES];
 
   if (node.tx_dropped != tx_dropped) {
     tx_dropped = node.tx_dropped;
@@ -496,7 +496,7 @@ static void check_mesh_errors(void) {
     ErrLog_PushLocal(ERR_MESH_TABLE_FULL, 0, (uint16_t)machines_dropped);
   }
   for (size_t i = 0; i < node.machine_count; i++) {
-    const MachineEntry *e = &node.machines[i];
+    const machine_entry_t *e = &node.machines[i];
     if (e->cmd == CMD_NO_ACK && cmd[i] != CMD_NO_ACK) {
       ErrLog_PushRemote(e->id, e->cmd_id, ERR_MESH_ACK_TIMEOUT, 0);
     }
@@ -524,7 +524,7 @@ static void check_machine_outcomes(void) {
   }
 
   for (size_t i = 0; i < node.machine_count; i++) {
-    const MachineEntry *e = &node.machines[i];
+    const machine_entry_t *e = &node.machines[i];
     if (e->last_seen_ms == 0U) {
       continue; // commanded, never heard
     }
@@ -536,7 +536,7 @@ static void check_machine_outcomes(void) {
     }
     switch (e->state) {
     case MACHINE_START_FAILED:
-      // every attempt failed, detail = StartFail of the last one
+      // every attempt failed, detail = start_fail_t of the last one
       ErrLog_PushRemote(e->id, 0, ERR_ENG_START_MAX_ROUNDS, e->fail);
       break;
     case MACHINE_STOP_FAILED:
@@ -562,7 +562,7 @@ static void check_new_machines(void) {
   static uint8_t known[LORA_MAX_MACHINES];
 
   for (size_t i = 0; i < node.machine_count; i++) {
-    const MachineEntry *e = &node.machines[i];
+    const machine_entry_t *e = &node.machines[i];
     // last_seen_ms == 0: command sent, but never heard
     if (!known[i] && e->last_seen_ms != 0) {
       known[i] = 1;
@@ -608,7 +608,7 @@ static void lora_task(void *argument) {
             osDelay(LOOP_PERIOD_MS);
           }
         }
-        node_send_command(&node, cmd.machine_id, (PayloadKind)cmd.kind);
+        node_send_command(&node, cmd.machine_id, (payload_kind_t)cmd.kind);
       }
     }
     // right now: EXTI2 flags IRQ, then handled here
