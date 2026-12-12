@@ -2695,6 +2695,19 @@
 		)
 		(uuid "5b440519-6ac8-4a48-998b-0fd018d8d600")
 	)
+	(text "Ajouter TVS/ESD + R série"
+		(exclude_from_sim no)
+		(at 21.844 108.458 0)
+		(effects
+			(font
+				(size 1.905 1.905)
+				(thickness 0.254)
+				(bold yes)
+			)
+			(justify left bottom)
+		)
+		(uuid "68b43fa5-eb97-419b-b525-e53cd37adba1")
+	)
 	(text "*Inverser RX/TX*"
 		(exclude_from_sim no)
 		(at 63.754 163.83 0)
@@ -2785,6 +2798,19 @@
 			(justify left)
 		)
 		(uuid "b09c4391-7d44-4352-8db4-9b7c7f3f9894")
+	)
+	(text "Ajouter TPD2E001DRLR"
+		(exclude_from_sim no)
+		(at 125.73 45.212 0)
+		(effects
+			(font
+				(size 1.905 1.905)
+				(thickness 0.254)
+				(bold yes)
+			)
+			(justify left bottom)
+		)
+		(uuid "c275c803-d177-4deb-8fc7-619b51f6f270")
 	)
 	(text "ILED = (3.3 - 2.1) / 1500 = 0.8mA"
 		(exclude_from_sim no)

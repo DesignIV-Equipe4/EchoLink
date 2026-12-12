@@ -3619,7 +3619,7 @@
 		)
 		(uuid "e46f336d-d44d-4e77-b85c-a2c06e94a0a2")
 	)
-	(text "NOTES\n\n\nConsommation totale 3v3 [186.6, 29.4, 1.412] mA\nConsommation totale 5v [1200, 14, 0.802] mA\n*Sommeil profond inclus PWR LED On*\n*Ajouter une marge de 25-30% de courant pour buck/ldo*\n\nPuissance totale [6615.8, 167, 8.7] mW\nAutonomie (2S Li-ion 18650 85%) [2.85, 112.96, 2176.56] h\n\n\n\nTemperature [-40, 65] C"
+	(text "NOTES\n\n\nConsommation totale 3v3 [186.6, 29.4, 1.412] mA\nConsommation totale 5v [1200, 14, 0.802] mA\n*Sommeil profond inclus PWR LED On*\n*Ajouter une marge de 25-30% de courant pour buck/ldo*\n\nPuissance totale [6615.8, 167, 8.7] mW\nAutonomie (2S Li-ion 18650 85%) [2.85, 112.96, 2176.56] h\n\n\n\nTemperature [-40, 75] C"
 		(exclude_from_sim no)
 		(at 97.79 142.24 0)
 		(effects

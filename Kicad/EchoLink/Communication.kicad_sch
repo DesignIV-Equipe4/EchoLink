@@ -4143,6 +4143,19 @@
 		)
 		(uuid "1e7a486f-151d-4e7a-86f5-bf4addfc090a")
 	)
+	(text "VDD -> 5V ou utiliser 5V provenant du bus CAN"
+		(exclude_from_sim no)
+		(at 138.43 135.89 0)
+		(effects
+			(font
+				(size 1.905 1.905)
+				(thickness 0.254)
+				(bold yes)
+			)
+			(justify left bottom)
+		)
+		(uuid "3215c114-3111-4707-af7c-14e343c85db9")
+	)
 	(text "Communication"
 		(exclude_from_sim no)
 		(at 43.18 17.272 0)
@@ -4155,12 +4168,25 @@
 		)
 		(uuid "3290e992-c3ef-4415-a5e8-9556d59afa5d")
 	)
-	(text "Retirer 22ohm"
+	(text "Changer module -> plus de dispo"
 		(exclude_from_sim no)
-		(at 52.07 117.348 0)
+		(at 154.686 142.24 0)
 		(effects
 			(font
-				(size 2.54 2.54)
+				(size 1.905 1.905)
+				(thickness 0.254)
+				(bold yes)
+			)
+			(justify left bottom)
+		)
+		(uuid "3fe9b10f-4ad1-4146-a59c-3b2ec9ec1a53")
+	)
+	(text "Ajouter TXU0304"
+		(exclude_from_sim no)
+		(at 46.482 116.586 0)
+		(effects
+			(font
+				(size 1.905 1.905)
 				(thickness 0.254)
 				(bold yes)
 			)
@@ -4168,7 +4194,7 @@
 		)
 		(uuid "7531f29f-998b-4961-aa08-52a5dff1b7b3")
 	)
-	(text "Consumption [1200, 14, 0.002] mA\nTemperature [-40, 85] C"
+	(text "Consumption [75, 6, 0.70] mA\nTemperature [-40, 105] C"
 		(exclude_from_sim no)
 		(at 241.808 32.004 0)
 		(effects
@@ -4181,10 +4207,10 @@
 	)
 	(text "Inverser TXD/RXD"
 		(exclude_from_sim no)
-		(at 160.02 132.334 0)
+		(at 166.878 123.444 0)
 		(effects
 			(font
-				(size 2.54 2.54)
+				(size 1.905 1.905)
 				(thickness 0.254)
 				(bold yes)
 			)
@@ -4228,10 +4254,10 @@
 	)
 	(text "Revoir ISO_FNC"
 		(exclude_from_sim no)
-		(at 162.306 138.43 0)
+		(at 169.164 129.54 0)
 		(effects
 			(font
-				(size 2.54 2.54)
+				(size 1.905 1.905)
 				(thickness 0.254)
 				(bold yes)
 			)
@@ -4260,6 +4286,19 @@
 			)
 		)
 		(uuid "e307b94b-f386-4197-9e5b-1df76c6f3703")
+	)
+	(text "Ajouter PESD1CAN"
+		(exclude_from_sim no)
+		(at 167.386 149.606 0)
+		(effects
+			(font
+				(size 1.905 1.905)
+				(thickness 0.254)
+				(bold yes)
+			)
+			(justify left bottom)
+		)
+		(uuid "e3a33c23-b47d-42c9-9a5e-90bbb48c4557")
 	)
 	(junction
 		(at 196.85 74.93)
