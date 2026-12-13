@@ -24,6 +24,8 @@ typedef enum { ROLE_MACHINE, ROLE_BASE } node_role_t;
 typedef struct {
   uint8_t default_ttl;
   uint32_t forward_jitter_ms; // max random delay before rebroadcast
+  // machine: an ack waits this long, so the base is back in RX after its TX
+  uint32_t reply_delay_ms;
   uint32_t telemetry_period_ms;
   uint32_t ack_timeout_ms;   // base: command not answered -> CMD_NO_ACK
   uint16_t running_rpm;      // rpm >= this with key on means running
@@ -70,6 +72,8 @@ typedef struct {
 
 typedef struct {
   int used;
+  int own;      // made here (not forwarded)
+  uint32_t seq; // node_t.tx_seq when enqueued
   uint32_t send_at;
   size_t len;
   uint8_t buf[PACKET_MAX_SIZE];
@@ -88,6 +92,7 @@ typedef struct {
 
   tx_slot_t tx[LORA_TX_SIZE];
   uint32_t tx_dropped;
+  uint32_t tx_seq; // enqueue order, breaks send_at ties
 
   // machine role
   machine_state_t state;

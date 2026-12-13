@@ -51,6 +51,8 @@ _Static_assert(START_ATTEMPT_PAUSE_MS > ENGINE_RPM_STALE_MS,
 static const node_config_t node_cfg = {
     .default_ttl = 8,
     .forward_jitter_ms = 500,
+    // base back in RX after its TX: up to 10 ms loop + SPI, ~6 ms preamble lock
+    .reply_delay_ms = 50,
     .telemetry_period_ms = LORA_REPORT_PERIOD_MS,
     .ack_timeout_ms = 5000,
     .running_rpm = 450,

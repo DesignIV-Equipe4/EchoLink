@@ -36,7 +36,8 @@ static int seen_check_add(node_t *n, uint32_t source, uint32_t id) {
   return 0;
 }
 
-static int tx_enqueue(node_t *n, const packet_t *p, uint32_t delay_ms) {
+static int tx_enqueue(node_t *n, const packet_t *p, uint32_t send_at,
+                      int own) {
   for (size_t i = 0; i < LORA_TX_SIZE; i++) {
     tx_slot_t *s = &n->tx[i];
     if (s->used) {
@@ -50,32 +51,48 @@ static int tx_enqueue(node_t *n, const packet_t *p, uint32_t delay_ms) {
     // buf
     write_u32_le(s->buf, &s->len, n->pf.crc32(n->pf.ctx, s->buf, s->len));
     s->used = 1;
-    s->send_at = now(n) + delay_ms;
+    s->own = own;
+    s->seq = n->tx_seq++;
+    s->send_at = send_at;
     return 1;
   }
   n->tx_dropped++;
   return 0;
 }
 
-// send all used and ready tx slots
+// 1 if a is due before b, enqueue order on a tie
+static int tx_before(const tx_slot_t *a, const tx_slot_t *b) {
+  int32_t d = (int32_t)(a->send_at - b->send_at);
+  return d < 0 || (d == 0 && (int32_t)(a->seq - b->seq) < 0);
+}
+
+// send the ready tx slots, earliest send_at first, until the radio is busy
 static void tx_flush(node_t *n) {
   uint32_t t = now(n);
-  for (size_t i = 0; i < LORA_TX_SIZE; i++) {
-    tx_slot_t *s = &n->tx[i];
-    if (!s->used || (int32_t)(t - s->send_at) < 0) {
-      continue;
+  for (;;) {
+    tx_slot_t *next = NULL;
+    for (size_t i = 0; i < LORA_TX_SIZE; i++) {
+      tx_slot_t *s = &n->tx[i];
+      if (!s->used || (int32_t)(t - s->send_at) < 0) {
+        continue;
+      }
+      if (next == NULL || tx_before(s, next)) {
+        next = s;
+      }
     }
-    if (!n->pf.radio_send(n->pf.ctx, s->buf, s->len)) {
-      // busy
+    if (next == NULL || !n->pf.radio_send(n->pf.ctx, next->buf, next->len)) {
+      // nothing ready, or busy
       return;
     }
-    s->used = 0;
+    next->used = 0;
   }
 }
 
 // returns the packet id, 0 if the tx queue is full
+// our packets leave in the order they were made: one made behind a delayed
+// packet waits for it (a report must not overtake the ack before it)
 static uint32_t send_packet(node_t *n, uint32_t dest, payload_kind_t kind,
-                            payload_value_t value) {
+                            payload_value_t value, uint32_t delay_ms) {
   packet_t p = {
       .header = {.source = n->my_id,
                  .dest = dest,
@@ -83,7 +100,14 @@ static uint32_t send_packet(node_t *n, uint32_t dest, payload_kind_t kind,
                  .ttl = n->cfg.default_ttl},
       .payload = {.kind = kind, .value = value},
   };
-  if (!tx_enqueue(n, &p, 0)) {
+  uint32_t send_at = now(n) + delay_ms;
+  for (size_t i = 0; i < LORA_TX_SIZE; i++) {
+    const tx_slot_t *s = &n->tx[i];
+    if (s->used && s->own && (int32_t)(s->send_at - send_at) > 0) {
+      send_at = s->send_at; // same time, after it by seq
+    }
+  }
+  if (!tx_enqueue(n, &p, send_at, 1)) {
     return 0;
   }
   seen_check_add(n, p.header.source, p.header.id);
@@ -111,7 +135,9 @@ static void send_report_result(node_t *n, uint32_t ack_id,
                  .error_detail = n->last_error_detail,
                  .battery = n->pf.battery(n->pf.ctx)},
   };
-  send_packet(n, BASE_ID, PAYLOAD_REPORT, v);
+  // an ack answers the base right after its TX: give it time to go back to RX
+  send_packet(n, BASE_ID, PAYLOAD_REPORT, v,
+              ack_id != 0 ? n->cfg.reply_delay_ms : 0);
   n->last_report_ms = now(n);
 }
 
@@ -456,7 +482,7 @@ void node_on_receive(node_t *n, const uint8_t *buf, size_t len) {
         n->cfg.forward_jitter_ms
             ? n->pf.rand_u32(n->pf.ctx) % (n->cfg.forward_jitter_ms + 1)
             : 0;
-    tx_enqueue(n, &p, jitter);
+    tx_enqueue(n, &p, now(n) + jitter, 0);
   }
 }
 
@@ -478,7 +504,7 @@ int node_send_command(node_t *n, uint32_t machine_id, payload_kind_t kind) {
   if (!e) {
     return 0;
   }
-  uint32_t id = send_packet(n, machine_id, kind, (payload_value_t){0});
+  uint32_t id = send_packet(n, machine_id, kind, (payload_value_t){0}, 0);
   if (id == 0) {
     return 0;
   }
