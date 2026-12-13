@@ -28,6 +28,11 @@ extern RNG_HandleTypeDef hrng;
 
 #define LOOP_PERIOD_MS 10U
 #define LORA_REPORT_PERIOD_MS 30000U
+// listen before talk (fw_radio_send): random backoff when the channel is busy,
+// then a scan again; after LBT_MAX_BUSY busy scans in a row, send anyway
+#define LBT_BACKOFF_MIN_MS 20U
+#define LBT_BACKOFF_MAX_MS 150U // > airtime of a report (~85 ms at SF7)
+#define LBT_MAX_BUSY 8U
 // base: machine silent this long = lost (3 missed reports + margin)
 #define MACHINE_LOST_MS (3U * LORA_REPORT_PERIOD_MS + 5000U)
 
@@ -398,9 +403,63 @@ uint32_t fw_random(void) {
   return r;
 }
 
+// listen before talk: a CAD scan before each TX; activity = busy, lora-comm
+// retries on a later tick, after a random backoff that desyncs the nodes
+// waiting on the same packet
+static bool lbt_backoff;       // no TX before lbt_retry_at
+static uint32_t lbt_retry_at;  // fw_millis()
+static uint8_t lbt_busy_count; // scans busy in a row for the next frame
+
+// 1 if the channel is clear to send now, 0 to retry later
+static int lbt_clear_to_send(void) {
+  if (lbt_backoff) {
+    if ((int32_t)(fw_millis() - lbt_retry_at) < 0) {
+      return 0;
+    }
+    lbt_backoff = false;
+  }
+  // a packet found by the last scan still being received
+  if (Radio_GetStatus(&radio_dev) == RADIO_STATE_RX_RUNNING &&
+      radio_dev.cad_pending_after_rx) {
+    return 0;
+  }
+  // radio event not handled yet (a frame just received): the scan would clear
+  // it, Radio_IrqProcess gets it on the next tick
+  if (radio_dev.irq_fired || Radio_IsDio1High(&radio_dev)) {
+    return 0;
+  }
+
+  bool busy = false;
+  if (Radio_ScanChannel(&radio_dev, &busy) != RADIO_OK) {
+    // don't block TX on a failed scan
+    printf("[TX] up=%lu CAD failed, sending\r\n", (unsigned long)fw_millis());
+    busy = false;
+  }
+  if (!busy) {
+    lbt_busy_count = 0;
+    return 1;
+  }
+  if (++lbt_busy_count > LBT_MAX_BUSY) {
+    // a stuck CAD (noise, jammer) must not block TX forever
+    printf("[TX] up=%lu channel busy %u times, sending\r\n",
+           (unsigned long)fw_millis(), (unsigned int)LBT_MAX_BUSY);
+    lbt_busy_count = 0;
+    return 1;
+  }
+  uint32_t backoff = LBT_BACKOFF_MIN_MS +
+                     fw_random() % (LBT_BACKOFF_MAX_MS - LBT_BACKOFF_MIN_MS + 1U);
+  lbt_retry_at = fw_millis() + backoff;
+  lbt_backoff = true;
+  printf("[TX] up=%lu channel busy (%u/%u), retry in %lu ms\r\n",
+         (unsigned long)fw_millis(), (unsigned int)lbt_busy_count,
+         (unsigned int)LBT_MAX_BUSY, (unsigned long)backoff);
+  // radio left in RX on the packet found, or restarted by the task loop
+  return 0;
+}
+
 int fw_radio_send(const uint8_t *buf, size_t len) {
   if (Radio_GetStatus(&radio_dev) == RADIO_STATE_TX_RUNNING ||
-      len > RADIO_MAX_PAYLOAD_LENGTH) {
+      len > RADIO_MAX_PAYLOAD_LENGTH || !lbt_clear_to_send()) {
     return 0;
   }
   // interrupts RX; the task loop restarts it once TX is done

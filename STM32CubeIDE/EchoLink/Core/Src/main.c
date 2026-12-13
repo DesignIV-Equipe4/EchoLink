@@ -81,7 +81,7 @@ const osThreadAttr_t defaultTask_attributes = {
 
 const radio_lora_config_t radio_cfg_dev = {
     .freq_hz        = 433000000UL,					// 433.00 MHz
-    .tx_power_dbm   = SX1268_TX_PWR_24DBM_SETPOINT, // 24dBm
+    .tx_power_dbm   = SX1268_TX_PWR_13DBM_SETPOINT, // 24dBm
     .sf             = SX1268_LORA_SF7,             	// SF7
     .bw             = SX1268_LORA_BW_125,          	// 125kHz
     .cr             = SX1268_LORA_CR_4_5,          	// 4/5

@@ -15,6 +15,15 @@
 #define RADIO_MAX_RTC_TIMEOUT_STEPS     0xFFFFFEUL
 #define RADIO_MAX_RTC_TIMEOUT_MS        (RADIO_MAX_RTC_TIMEOUT_STEPS >> 6U)
 
+/* Listen before talk (Radio_ScanChannel): CAD set once in Radio_ConfigureLora.
+ * Activity found: the chip stays in RX to catch that packet, for this many
+ * times the airtime of a 1-byte packet (preamble + header) until a valid header
+ */
+#define RADIO_LBT_CAD_EXIT              SX1268_CAD_EXIT_RX
+#define RADIO_LBT_RX_TIMEOUT_PKTS       2U
+// CAD scan wait on top of the airtime of a 1-byte packet (longer than any scan)
+#define RADIO_LBT_SCAN_MARGIN_MS        10U
+
 // Power table for PA adaptation
 static const int8_t radio_pwr_lut[] = {
 		SX1268_TX_PWR_13DBM_SETPOINT, // idx 0: -6 dBm = 13-14dBm
@@ -417,6 +426,14 @@ radio_error_t Radio_ConfigureLora(radio_t *dev, const radio_lora_config_t *cfg) 
 		return Radio_MapError(sx_err);
 	}
 
+    // CAD thresholds for this SF / BW (AN1200.48), used by Radio_ScanChannel
+    // Activity found: RX until a valid header (timer stops there), or timeout
+    uint32_t cad_rx_ms = RADIO_LBT_RX_TIMEOUT_PKTS * Radio_GetTimeOnAir(dev, 1U);
+    sx_err = SX1268_ConfigureOptimalCad(&dev->sx1268, RADIO_LBT_CAD_EXIT, Radio_MsToRtcClamped(cad_rx_ms));
+    if(sx_err != SX1268_OK) {
+		return Radio_MapError(sx_err);
+	}
+
     dev->rx_continuous_cfg    = cfg->rx_continuous;
 	dev->sx1268.rx_continuous = cfg->rx_continuous;
 	dev->rx_boosted           = cfg->rx_boosted;
@@ -675,6 +692,80 @@ radio_error_t Radio_StartCad(radio_t *dev, sx1268_cad_exit_mode_t exit_mode, uin
 	}
 	dev->cad_pending_after_rx = (exit_mode == SX1268_CAD_EXIT_RX);
 	dev->state = RADIO_STATE_CAD;
+
+	return RADIO_OK;
+}
+
+/* Listen before talk: one CAD scan, blocking for its few symbols, with the
+ * parameters set in Radio_ConfigureLora (Radio_StartCad replaces them)
+ * Call with no radio event pending (Radio_IrqProcess done): the scan clears the IRQ flags
+ * Clear: radio left in standby (IDLE), ready for Radio_Send
+ * Activity: the chip goes on in single RX to catch that packet (RX_RUNNING with
+ * cad_pending_after_rx), then Radio_IrqProcess reports it or its timeout as usual
+ * NOTE: CAD ends in STDBY_RC, so Radio_Send waits SX1268_TCXO_SETUP_TIME_MS before the
+ * TX starts: the result is that old when the packet goes out
+ */
+radio_error_t Radio_ScanChannel(radio_t *dev, bool *activity_detected) {
+	if((dev == NULL) || (activity_detected == NULL)) {
+		return RADIO_ERR_NULL_PTR;
+	}
+	*activity_detected = false;
+
+	// STDBY_XOSC keeps the TCXO on (STDBY_RC would restart it): the scan starts at once
+	sx1268_error_t sx_err = SX1268_SetStandby(&dev->sx1268, SX1268_STDBY_XOSC);
+	if(sx_err != SX1268_OK) {
+		return Radio_MapError(sx_err);
+	}
+	dev->cad_pending_after_rx = false;
+	dev->state = RADIO_STATE_IDLE;
+
+	// CAD result, and the RX that follows on activity
+	const uint16_t cad_irq_mask = (uint16_t)(SX1268_IRQ_CAD_DONE | SX1268_IRQ_CAD_ACTIVITY_DETECTED | SX1268_IRQ_RX_DONE | SX1268_IRQ_CRC_ERROR | SX1268_IRQ_HEADER_ERROR | SX1268_IRQ_RX_TX_TIMEOUT);
+	sx_err = SX1268_SetDio1IrqParams(&dev->sx1268, cad_irq_mask);
+	if(sx_err != SX1268_OK) {
+		return Radio_MapError(sx_err);
+	}
+
+	sx_err = SX1268_StartCad(&dev->sx1268);
+	if(sx_err != SX1268_OK) {
+		return Radio_MapError(sx_err);
+	}
+	dev->state = RADIO_STATE_CAD;
+
+	// a scan is a few symbols, shorter than a 1-byte packet
+	uint32_t wait_ms = Radio_GetTimeOnAir(dev, 1U) + RADIO_LBT_SCAN_MARGIN_MS;
+	uint32_t start = HAL_GetTick();
+	while(!Radio_IsDio1High(dev)) {
+		if((HAL_GetTick() - start) >= wait_ms) {
+			(void)Radio_Standby(dev);
+			return RADIO_ERR_CMD_REJECTED;
+		}
+	}
+
+	// CAD_DONE (+ ACTIVITY_DETECTED), read and cleared: nothing left for Radio_IrqProcess
+	uint16_t irq_regs = SX1268_IRQ_NONE;
+	sx_err = SX1268_GetIrq(&dev->sx1268, &irq_regs);
+	dev->irq_fired = false;
+	if(sx_err != SX1268_OK) {
+		(void)Radio_Standby(dev);
+		return Radio_MapError(sx_err);
+	}
+
+	bool detected = ((irq_regs & SX1268_IRQ_CAD_ACTIVITY_DETECTED) != 0U);
+	sx_err = SX1268_FinishCad(&dev->sx1268, detected, RADIO_LBT_CAD_EXIT);
+	if(sx_err != SX1268_OK) {
+		return Radio_MapError(sx_err);
+	}
+
+	if(detected && (RADIO_LBT_CAD_EXIT == SX1268_CAD_EXIT_RX)) {
+		// single RX: the chip falls back to standby after it
+		dev->sx1268.rx_continuous = false;
+		dev->cad_pending_after_rx = true;
+		dev->state = RADIO_STATE_RX_RUNNING;
+	} else {
+		dev->state = RADIO_STATE_IDLE;
+	}
+	*activity_detected = detected;
 
 	return RADIO_OK;
 }

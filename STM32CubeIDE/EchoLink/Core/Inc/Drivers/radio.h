@@ -125,6 +125,7 @@ radio_error_t Radio_SendAdaptive(radio_t *dev, const uint8_t *buffer, uint8_t si
 radio_error_t Radio_ReceiveAdaptive(radio_t *dev, uint32_t timeout_ms, int8_t last_rssi_dbm, int8_t last_snr_db);
 
 radio_error_t Radio_StartCad(radio_t *dev, sx1268_cad_exit_mode_t exit_mode, uint32_t rx_timeout_ms);
+radio_error_t Radio_ScanChannel(radio_t *dev, bool *activity_detected);
 radio_error_t Radio_SetRxDutyCycle(radio_t *dev, uint32_t rx_time_ms, uint32_t sleep_time_ms);
 radio_error_t Radio_SetTxContinuousWave(radio_t *dev, uint32_t freq_hz, int8_t power_dbm);
 
