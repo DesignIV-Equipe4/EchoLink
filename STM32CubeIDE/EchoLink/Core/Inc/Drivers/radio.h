@@ -81,7 +81,9 @@ typedef struct {
 	void (*tx_timeout)(void);
 	void (*rx_done)(const uint8_t *payload, uint8_t size, int8_t rssi_dbm, int8_t snr_db);
 	void (*rx_timeout)(void);
-	void (*rx_error)(void);
+	// err_flags: SX1268_IRQ_CRC_ERROR and / or SX1268_IRQ_HEADER_ERROR
+	// CRC error only: payload as received (size > 0), else size 0
+	void (*rx_error)(uint16_t err_flags, const uint8_t *payload, uint8_t size, int8_t rssi_dbm, int8_t snr_db);
 	void (*cad_done)(bool channel_activity_detected);
 } radio_events_t;
 

@@ -925,7 +925,17 @@ radio_error_t Radio_IrqProcess(radio_t *dev) {
 		}
 
 		if(dev->events.rx_error != NULL) {
-			dev->events.rx_error();
+			uint16_t err_flags = (uint16_t)(irq_regs & (SX1268_IRQ_CRC_ERROR | SX1268_IRQ_HEADER_ERROR));
+			uint8_t size = 0U;
+			sx1268_lora_pkt_status_t pkt_status = { 0 };
+			// CRC error only: header was valid, the payload is in the buffer as received
+			if(err_flags == SX1268_IRQ_CRC_ERROR) {
+				if(SX1268_GetPayload(&dev->sx1268, dev->rx_buffer, &size, RADIO_MAX_PAYLOAD_LENGTH) != SX1268_OK) {
+					size = 0U;
+				}
+			}
+			(void)SX1268_GetLoraPacketStatus(&dev->sx1268, &pkt_status);
+			dev->events.rx_error(err_flags, dev->rx_buffer, size, pkt_status.rssi_pkt_dbm, pkt_status.snr_pkt_db);
 		}
 	} else if((irq_regs & SX1268_IRQ_RX_DONE) != 0U) {
 		uint8_t size = 0U;

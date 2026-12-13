@@ -140,6 +140,16 @@ static void log_frame(const uint8_t *buf, size_t len) {
   printf("\r\n");
 }
 
+// DEBUG only: raw bytes, LoRa-comm CRC included, to compare a bad frame with
+// the one sent
+static void log_hex(const char *tag, const uint8_t *buf, size_t len) {
+  printf("%s hex=", tag);
+  for (size_t i = 0; i < len; i++) {
+    printf("%02X", (unsigned int)buf[i]);
+  }
+  printf("\r\n");
+}
+
 //
 // base: CAN telemetry for EchoNexus
 //
@@ -363,8 +373,30 @@ static void on_tx_done(void) {
 }
 
 // DEBUG: a frame heard but dropped by the radio (bad LoRa CRC or header)
-static void on_rx_error(void) {
-  printf("[RX] up=%lu crc/header error\r\n", (unsigned long)fw_millis());
+// CRC error: payload as received, fields decoded without any CRC check (may
+// be the corrupted bytes)
+static void on_rx_error(uint16_t err_flags, const uint8_t *payload,
+                        uint8_t size, int8_t rssi, int8_t snr) {
+  printf("[RX] up=%lu %s error rssi=%d snr=%d len=%u",
+         (unsigned long)fw_millis(),
+         (err_flags & SX1268_IRQ_HEADER_ERROR) ? "header" : "crc", (int)rssi,
+         (int)snr, (unsigned int)size);
+  packet_t p;
+  if (size > PACKET_CRC_SIZE &&
+      packet_decode(payload, size - PACKET_CRC_SIZE, &p)) {
+    printf(" unchecked src=%lu dst=%lu id=%lu ttl=%u kind=%u",
+           (unsigned long)p.header.source, (unsigned long)p.header.dest,
+           (unsigned long)p.header.id, (unsigned int)p.header.ttl,
+           (unsigned int)p.payload.kind);
+  }
+  if (size > 0U) {
+    // lora-comm's CRC32: ok = the payload is intact, only the LoRa CRC failed
+    printf(" app_crc=%s", decode_frame(payload, size, &p) ? "ok" : "bad");
+  }
+  printf("\r\n");
+  if (size > 0U) {
+    log_hex("[RX]  bad", payload, size);
+  }
 }
 
 static void on_tx_timeout(void) {
@@ -468,6 +500,7 @@ int fw_radio_send(const uint8_t *buf, size_t len) {
   }
   printf("[TX] up=%lu start", (unsigned long)fw_millis());
   log_frame(buf, len);
+  log_hex("[TX] sent", buf, len);
   packet_t p;
   if (is_base && decode_frame(buf, len, &p)) {
     send_lora_debug(&p, buf, len, 1, 0, 0);
