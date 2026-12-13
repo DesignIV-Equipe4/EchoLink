@@ -22,9 +22,11 @@ class SimSettings:
 
 
 class EngineSimulator(QObject):
-    """ECU moteur simulé : régime envoyé en continu en J1939 EEC1 au STM32 machine.
+    """ECU moteur simulé : régime envoyé en J1939 EEC1 au STM32 machine.
 
     Émission seule : rien n'est lu du STM32. Démarrage / arrêt du moteur à la main.
+    Rien n'est émis au repos : seuls Démarrer et Stall ouvrent le flux EEC1,
+    Arrêter et Réinitialiser le coupent (le STM32 voit alors un régime inconnu).
     """
 
     tx_requested = Signal(int, bytes, bool)  # (id, données, identifiant 29 bits)
@@ -36,6 +38,7 @@ class EngineSimulator(QObject):
         self.cfg = SimSettings()
         self._rpm = 0
         self._stalling = False
+        self._emitting = False  # flux EEC1 voulu (Démarrer / Stall)
         self._attempts = 0
         self._status_text = "ARRÊTÉ"
         self._elapsed_ms = 0
@@ -57,9 +60,17 @@ class EngineSimulator(QObject):
     def stalling(self) -> bool:
         return self._stalling
 
+    @property
+    def streaming(self) -> bool:
+        """Vrai si des trames EEC1 partent réellement sur le bus."""
+        return self.cfg.active and self._emitting
+
     def apply_settings(self, cfg: SimSettings) -> None:
         self.cfg = cfg
-        if cfg.active:
+        self._sync_stream()
+
+    def _sync_stream(self) -> None:
+        if self.streaming:
             if not self._rpm_stream.isActive():
                 self._rpm_stream.start()
         else:
@@ -81,8 +92,8 @@ class EngineSimulator(QObject):
             self._status_text = "ÉCHEC EN BOUCLE"
             self.event_logged.emit(f"Échec simulé #{self._attempts} en boucle sous {self.cfg.rpm_threshold} RPM...")
         self._crank_timer.start()
-        if self.cfg.active and not self._rpm_stream.isActive():
-            self._rpm_stream.start()
+        self._emitting = True
+        self._sync_stream()
         self._emit_ui(0)
         self._send_rpm_frame()
 
@@ -93,36 +104,38 @@ class EngineSimulator(QObject):
         self._stalling = True
         self._rpm = 0
         self._status_text = "STALL"
-        if self.cfg.active and not self._rpm_stream.isActive():
-            self._rpm_stream.start()
+        self._emitting = True
+        self._sync_stream()
         self.event_logged.emit("Mode STALL simulé -> émission continue à 0 RPM.")
         self._emit_ui(0)
         self._send_rpm_frame()
 
     def stop(self) -> None:
-        was_turning = self._rpm > 0 or self.cranking
+        """Coupe l'émission EEC1 : aucune trame, pas même un dernier 0 RPM."""
+        was_emitting = self._emitting
         was_stalling = self._stalling
         self._stalling = False
+        self._emitting = False
         self._crank_timer.stop()
+        self._sync_stream()
         self._rpm = 0
         self._status_text = "ARRÊTÉ"
         self._emit_ui(0)
-        self._send_rpm_frame()
         if was_stalling:
-            self._rpm_stream.stop()
-            self.event_logged.emit("Mode STALL arrêté.")
-        elif was_turning:
-            self.event_logged.emit("Arrêt moteur simulé -> 0 RPM.")
+            self.event_logged.emit("Mode STALL arrêté -> émission EEC1 coupée.")
+        elif was_emitting:
+            self.event_logged.emit("Arrêt moteur simulé -> émission EEC1 coupée.")
 
     def reset(self) -> None:
         self._crank_timer.stop()
         self._stalling = False
+        self._emitting = False
+        self._sync_stream()
         self._rpm = 0
         self._attempts = 0
         self._status_text = "ARRÊTÉ"
         self._emit_ui(0)
-        self._send_rpm_frame()
-        self.event_logged.emit("Simulateur réinitialisé (0 RPM, essais = 0).")
+        self.event_logged.emit("Simulateur réinitialisé (émission coupée, essais = 0).")
 
     def _on_crank_tick(self) -> None:
         self._elapsed_ms += self._crank_timer.interval()
@@ -152,7 +165,7 @@ class EngineSimulator(QObject):
         self._emit_ui(100)
 
     def _send_rpm_frame(self) -> None:
-        if not self.cfg.active:
+        if not self.streaming:
             return
         arb, data = encode_eec1(self._rpm)
         self.tx_requested.emit(arb, data, True)

@@ -28,7 +28,6 @@ extern RNG_HandleTypeDef hrng;
 
 #define LOOP_PERIOD_MS 10U
 #define LORA_REPORT_PERIOD_MS 30000U
-#define TEST_REMOTE_START_DELAY_MS 30000U
 // base: machine silent this long = lost (3 missed reports + margin)
 #define MACHINE_LOST_MS (3U * LORA_REPORT_PERIOD_MS + 5000U)
 
@@ -595,13 +594,6 @@ static void lora_task(void *argument) {
           node_set_error(&node, ERR_NONE, 0);
         }
       } else {
-        if (cmd.kind == PAYLOAD_START) {
-          for(uint32_t elapsed_ms = 0U; elapsed_ms < TEST_REMOTE_START_DELAY_MS; elapsed_ms += LOOP_PERIOD_MS) {
-            // watchdog heartbeat: lora task is alive
-        	(void)Iwdg_Heartbeat(&iwdg_dev, IWDG_HEARTBEAT_LORA_TASK);
-            osDelay(LOOP_PERIOD_MS);
-          }
-        }
         node_send_command(&node, cmd.arg.machine_id, (payload_kind_t)cmd.kind);
       }
     }

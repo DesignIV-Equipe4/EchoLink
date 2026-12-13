@@ -202,12 +202,12 @@ class ControlView(QWidget):
         self.btn_sim_stall = self._action_button("Stall", "Warning")
         self.btn_sim_stall.setToolTip("0 RPM en continu ; Démarrer quitte le mode Stall.")
         self.btn_sim_stop = self._action_button("Arrêter", "Danger", icon_stop("#FFFFFF"))
-        self.btn_sim_stop.setToolTip("Régime à 0 RPM.")
+        self.btn_sim_stop.setToolTip("Coupe l'émission EEC1 (rien sur le bus, pas de 0 RPM).")
         self.btn_sim_reset = QPushButton(objectName="IconBtn")
         self.btn_sim_reset.setIcon(icon_reset("#E5E7EB"))
         self.btn_sim_reset.setIconSize(QSize(15, 15))
         self.btn_sim_reset.setFixedSize(40, 40)
-        self.btn_sim_reset.setToolTip("Réinitialiser : 0 RPM, essais à 0.")
+        self.btn_sim_reset.setToolTip("Réinitialiser : émission coupée, essais à 0.")
         top.addWidget(self.lbl_sim_rpm)
         top.addSpacing(6)
         top.addWidget(self.lbl_sim_pill)
@@ -320,8 +320,10 @@ class ControlView(QWidget):
             text, preset = "EEC1 : INACTIF", "muted"
         elif not self.mgr.bus.connected:
             text, preset = "EEC1 : CAN DÉCONNECTÉ", "warn"
-        else:
+        elif self.mgr.sim.streaming:
             text, preset = "EEC1 : EN ÉMISSION", "success"
+        else:
+            text, preset = "EEC1 : SILENCE", "muted"
         set_pill(self.lbl_sim_stream, text, preset)
 
     def sync_local_can_id(self) -> None:
@@ -438,6 +440,7 @@ class ControlView(QWidget):
         set_pill(self.lbl_sim_pill, status, SIM_STATUS_PRESETS.get(status, "neutral"))
         self.lbl_sim_attempts.setText(f"ESSAIS : {attempts}")
         self.lbl_sim_stream.setToolTip(self._eec1_tip.format(raw=rpm_to_raw(rpm)))
+        self._refresh_sim_stream()
         self.btn_sim_start.setEnabled(self.mgr.bus.connected and not cranking)
         self.btn_sim_stall.setEnabled(self.mgr.bus.connected and not cranking and not self.mgr.sim.stalling)
         self.btn_sim_stop.setEnabled(self.mgr.bus.connected)
