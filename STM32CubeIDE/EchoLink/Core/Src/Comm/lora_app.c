@@ -357,8 +357,19 @@ static void on_tx_done(void) {
   printf("[TX] up=%lu done\r\n", (unsigned long)fw_millis());
 }
 
+// DEBUG: a frame heard but dropped by the radio (bad LoRa CRC or header)
+static void on_rx_error(void) {
+  printf("[RX] up=%lu crc/header error\r\n", (unsigned long)fw_millis());
+}
+
+static void on_tx_timeout(void) {
+  printf("[TX] up=%lu timeout\r\n", (unsigned long)fw_millis());
+}
+
 static const radio_events_t radio_events = {.tx_done = on_tx_done,
-                                            .rx_done = on_rx_done};
+                                            .tx_timeout = on_tx_timeout,
+                                            .rx_done = on_rx_done,
+                                            .rx_error = on_rx_error};
 
 //
 // lora-comm hooks
